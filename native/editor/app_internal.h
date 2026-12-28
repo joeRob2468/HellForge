@@ -317,6 +317,17 @@ extern int g_preset;
 std::string Narrow(const std::wstring& text);
 void ScanPresets();
 void ImportPreset(const PresetFile& p);
+/* Stages a parsed preset's fields: what came of it, and the rows it set. */
+std::string StageFields(const hfjson::Value& root, std::set<const Row*>* set);
+/* The saved changes, or the staged ones, as a preset's text; *written how many fields it has. */
+std::string PresetText(const std::string& name, int* written, bool staged = false, bool backup = false);
+/* The saved changes kept as a "Backup" preset, the staged ones as "Backup staged", the newest 10 of each; false when
+ * one could not be. */
+bool BackupPreset();
+/* What other mods asked of the editor, one thing a frame (app_link.cpp). */
+void LinkTick();
+/* Another mod's request over the window, with its buttons. */
+void DrawLinkBar();
 void DrawPresets(float y0, float h);
 
 /* ---- MODS and LOGS (app_mods_logs.cpp) ---- */

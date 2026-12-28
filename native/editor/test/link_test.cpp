@@ -1,0 +1,198 @@
+/* The editor's link (app_link.cpp) as another mod uses it, on the editor's own code with a small catalogue and a
+ * stand-in SDK: the changes read, a preset merged over them, one applied instead of them, what the player staged kept,
+ * and a joined player's read-only editor refusing. Usage: link_test.exe <empty folder of its own> */
+#include <stdio.h>
+#include <string.h>
+#include "../app_internal.h"
+#include "hellforge_editor.h"
+
+extern "C" const HfEditorApi* hf_editor_api(void);
+static const HfEditorApi* const g_editor = hf_editor_api();
+
+using namespace editorapp;
+
+static int g_failures, g_saves, g_closes;
+static HfSession g_now;
+static std::map<uint32_t, double> g_game; /* what set_live put in the game, by offset; every base is 10 */
+static void Check(bool ok, const char* what) { printf("%s %s\n", ok ? "  ok  " : "  FAIL", what); if (!ok) g_failures++; }
+
+static void Log(HfMod*, const char*, ...) {}
+static const char* ModId(HfMod*) { return "test"; }
+static const char* Build(void) { return "1"; }
+static void Session(HfMod*, HfSession* out) { *out = g_now; }
+static uint32_t StatsSource(HfMod*) { return HF_STATS_HOST; }
+static int Content(HfMod*, uint32_t, HfContent*) { return 0; }
+static int SetLive(HfMod*, HfRef, const HfField* field, const HfValue* value, uint32_t)
+{
+    if (value != nullptr) g_game[field->offset] = value->number; else g_game.erase(field->offset);
+    return HF_APPLIES_NOW;
+}
+static int GetLive(HfMod*, HfRef, const HfField* field, HfLiveValue* out)
+{
+    auto set = g_game.find(field->offset);
+    out->now = HfValue{field->type, set != g_game.end() ? set->second : 10, 0};
+    out->base = HfValue{field->type, 10, 0};
+    out->mod = nullptr;
+    return 1;
+}
+
+static std::string RowText(const char* key, int offset)
+{
+    return std::string("{\"label\":\"") + key + "\",\"cat\":\"weapons\",\"target\":\"Gun\",\"key\":\"" + key + "\",\"component\":\"TestSettings\",\"ref\":\"1\","
+        "\"offset\":" + std::to_string(offset) + ",\"type\":\"f32\",\"min\":0,\"max\":1000,\"applies\":\"now\",\"link\":\"" + key + "\",\"hd2r\":[\"pw|gun|" + key + "\"]}";
+}
+
+static std::string Preset(const char* fields) { return std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,\"name\":\"t\",\"fields\":[") + fields + "]}"; }
+
+static int Ask(uint32_t what, const std::string& text, std::string* answer)
+{
+    uint32_t ticket = g_editor->ask(nullptr, what, text.data(), (uint32_t)text.size()), bytes = 0;
+    if (ticket == 0 || g_editor->answer(ticket, nullptr, 0, &bytes) != 0) return -1; /* it waits for a frame */
+    Tick();
+    int state = g_editor->answer(ticket, nullptr, 0, &bytes);
+    answer->assign(bytes + 1, '\0');
+    g_editor->answer(ticket, &(*answer)[0], bytes + 1, &bytes);
+    answer->resize(bytes);
+    return g_editor->answer(ticket, nullptr, 0, &bytes) == 3 ? state : -1; /* fetched once */
+}
+
+static double Saved(const char* key) { double v; return localstats::Get("weapons", "Gun", key, &v) ? v : -1; }
+static int Backups(const std::wstring& folder, const wchar_t* named = L"Backup 2")
+{
+    WIN32_FIND_DATAW found;
+    HANDLE find = FindFirstFileW((folder + L"\\presets\\" + named + L"*.hd2rpreset.json").c_str(), &found);
+    if (find == INVALID_HANDLE_VALUE) return 0;
+    int n = 1;
+    while (FindNextFileW(find, &found)) n++;
+    FindClose(find);
+    return n;
+}
+
+/* A frame of the open window on a 1920x1080 screen, the mouse at x, y (the bar is centred at the top). */
+static void OpenFrame(float x, float y, bool down)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 0.016f;
+    io.AddMousePosEvent(x, y);
+    io.AddMouseButtonEvent(0, down);
+    ImGui::NewFrame();
+    Frame(ImGui::GetBackgroundDrawList(), 1920, 1080, 0.016f);
+    ImGui::EndFrame();
+}
+
+static void Click(float x, float y)
+{
+    OpenFrame(x, y, false);
+    OpenFrame(x, y, false);
+    OpenFrame(x, y, true);
+    OpenFrame(x, y, false);
+}
+
+static void Wait(HfMod* mod, const HfEditorBar& bar) { for (int i = 0; i < 7; i++) { Sleep(100); g_editor->bar(mod, &bar); OpenFrame(5, 5, false); } }
+
+/* A 980 wide bar from 470 to 1450, y 10 to 56: NO ends at 1440 and is 120 wide, YES is left of it. */
+static void TestBars()
+{
+    const float YES_X = 1250, NO_X = 1380, Y = 33;
+    HfMod* one = (HfMod*)&g_failures;
+    HfMod* two = (HfMod*)&g_saves;
+    HfEditorBar bar = {sizeof bar, 1, "A request", "YES", "NO", 0}, other = bar;
+    Check(g_editor->bar(one, &bar) == 0 && g_editor->bar(two, &other) == 0, "two mods ask, the window closed");
+    Opened();
+    Click(YES_X, Y);
+    Check(g_editor->bar(one, &bar) == HF_EDITOR_OPEN, "a click as it comes up is not an answer");
+    Wait(one, bar);
+    Click(YES_X, Y);
+    g_editor->bar(two, &other);
+    Check(g_editor->bar(one, &bar) == (HF_EDITOR_OPEN | HF_EDITOR_YES) && g_editor->bar(two, &other) == HF_EDITOR_OPEN, "YES is the first mod's, not the second's");
+    Check(g_editor->bar(one, &bar) == HF_EDITOR_OPEN, "and told once");
+    Click(NO_X, Y);
+    Check(g_editor->bar(one, &bar) == (HF_EDITOR_OPEN | HF_EDITOR_NO) && g_closes == 0, "NO, and the window stays open");
+    g_editor->bar(one, nullptr);
+    g_editor->bar(two, &other);
+    Wait(two, other);
+    other.flags = HF_EDITOR_YES_CLOSES;
+    g_editor->bar(two, &other);
+    Click(YES_X, Y);
+    Check(g_editor->bar(two, &other) == (HF_EDITOR_OPEN | HF_EDITOR_YES) && g_closes == 1, "the next mod's turn, its YES closes the window");
+    Sleep(1100);
+    Click(YES_X, Y);
+    Check(g_closes == 1, "a bar its mod stopped sending is gone");
+    Closed();
+}
+
+/* Old backups of the editor's go; what is the player's stays, whatever its name. */
+static void TestPruning(const std::wstring& folder)
+{
+    auto put = [&](const std::wstring& name, const char* mark) {
+        hfjson::WriteAtomically(folder + L"\\presets\\" + name + L".hd2rpreset.json", std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,") + mark + "\"fields\":[]}");
+    };
+    auto there = [&](const std::wstring& name) { return GetFileAttributesW((folder + L"\\presets\\" + name + L".hd2rpreset.json").c_str()) != INVALID_FILE_ATTRIBUTES; };
+    for (int i = 10; i < 30; i++) put(L"Backup 2020-01-01 0000" + std::to_wstring(i), "\"backup\":true,");
+    put(L"Backup 2019-01-01 000000", "");
+    put(L"Backup 2019-01-01 000000 mine", "\"backup\":true,");
+    put(L"HellForge 2019-01-01 000000", "");
+    Stage(g_catalog.Entry("weapons", "Gun", "c"), 5);
+    std::string answer;
+    Check(Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":36}"), &answer) == 1 && !there(L"Backup 2020-01-01 000010") && there(L"Backup 2020-01-01 000029"), "the oldest backups go, the newest stay");
+    Check(Backups(folder, L"Backup 2") <= 12, "ten or so are left");
+    Check(there(L"Backup 2019-01-01 000000") && there(L"Backup 2019-01-01 000000 mine") && there(L"HellForge 2019-01-01 000000"),
+        "one saved over, one renamed and an export are the player's: kept");
+    Check(Backups(folder, L"Backup staged ") >= 1, "the staged ones are counted on their own");
+}
+
+int main(int argc, char** argv)
+{
+    std::string folder = argc > 1 ? argv[1] : ".", answer, error;
+    std::wstring wide = hfjson::Wide(folder);
+    hfjson::WriteAtomically(wide + L"\\editor-catalog.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"categories\":[{\"id\":\"weapons\",\"label\":\"Weapons\"}],\"files\":[\"w.json\"]}");
+    hfjson::WriteAtomically(wide + L"\\w.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"objects\":[{\"id\":\"gun\",\"name\":\"Gun\",\"category\":\"weapons\",\"page\":[{\"title\":\"T\",\"key\":\"t\","
+        "\"subs\":[{\"title\":\"S\",\"key\":\"s\",\"rows\":[" + RowText("a", 0) + "," + RowText("b", 4) + "," + RowText("c", 8) + "," + RowText("d", 12) + "]}]}]}]}");
+    HfApi api{};
+    api.size = sizeof api;
+    api.log = Log; api.build_id = Build; api.mod_id = ModId; api.session = Session; api.stats_source = StatsSource;
+    api.content = Content; api.set_live = SetLive; api.get_live = GetLive;
+    g_now.role = HF_SESSION_SOLO;
+    CreateDirectoryW((wide + L"\\mods").c_str(), nullptr);
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    Init(Host{&api, nullptr, folder, folder + "\\mods", [] { g_closes++; }, [](int) { g_saves++; }, [](bool) {}});
+    AddModContent();
+    ui::BuildFonts(1);
+    unsigned char* pixels;
+    int width, height;
+    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    Check(g_catalogOk && g_editor->size == sizeof(HfEditorApi), "the editor is up, with its API");
+
+    Check(Ask(2, Preset("{\"key\":\"pw|gun|a\",\"value\":20},{\"key\":\"pw|gun|b\",\"value\":30}"), &answer) == 1, "a preset is applied");
+    Check(g_game[0] == 20 && g_game[4] == 30 && Saved("a") == 20 && Saved("b") == 30 && g_saves == 1, "in the game, in Local Stats, and a save asked for");
+    Check(Backups(wide) == 0, "nothing to back up the first time");
+    Check(localstats::Save(folder + "\\mods", &error) && !localstats::Pending(), "it saves");
+    Check(Ask(1, "", &answer) == 1 && answer.find("pw|gun|a") != std::string::npos && answer.find("pw|gun|b") != std::string::npos &&
+        answer.find("pw|gun|c") == std::string::npos, "the changes are read back, and only those");
+
+    const Row* c = g_catalog.Entry("weapons", "Gun", "c");
+    const Row* b = g_catalog.Entry("weapons", "Gun", "b");
+    Stage(c, 77);
+    Stage(b, 78);
+    Check(Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":35}"), &answer) == 1 && Saved("a") == 20 && Saved("b") == 35, "a merge leaves the other changes alone");
+    Check(g_pending.count(c) == 1 && g_pending[c].value == 77 && g_pending.count(b) == 0 && Saved("c") == -1, "what the player staged stays staged, but for the field merged");
+    Check(Backups(wide) == 1, "the changes before it are kept as a backup");
+
+    Check(Backups(wide, L"Backup staged ") == 1, "and what was staged as one of its own");
+
+    Check(Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer) == 1, "a preset is applied instead of the changes");
+    Check(Saved("a") == -1 && g_game.count(0) == 0 && Saved("b") == 35 && g_game[4] == 35 && Saved("d") == 50, "the others are back to default, the one it shares stays");
+
+    Check(Ask(2, "{nonsense", &answer) == 2 && !answer.empty() && Saved("b") == 35, "a broken preset is refused, with why");
+    Check(g_editor->ask(nullptr, 9, "", 0) == 0 && g_editor->ask(nullptr, 2, nullptr, 5) == 0, "a wrong ask is refused at once");
+    TestPruning(wide);
+    TestBars();
+    g_now.role = HF_SESSION_JOINER;
+    g_now.version++;
+    Sleep(300); /* the session is read every quarter of a second */
+    Check(Ask(3, Preset("{\"key\":\"pw|gun|a\",\"value\":99}"), &answer) == 2 && g_game.count(0) == 0, "read-only while joined to a host's stats");
+    printf("%d failure(s)\n", g_failures);
+    return g_failures != 0;
+}

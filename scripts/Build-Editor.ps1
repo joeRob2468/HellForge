@@ -58,7 +58,7 @@ foreach($source in $sources){
     if($LASTEXITCODE){throw ('Dear ImGui did not compile: '+$source)}
     $built+=$object
 }
-$editorSources=@('editor.cpp','app.cpp','app_values.cpp','app_staging.cpp','app_widgets.cpp','app_page.cpp','app_presets.cpp','app_mods_logs.cpp','app_sync.cpp','app_lobbies.cpp','app_keys.cpp','app_browse.cpp','app_views.cpp','canvas.cpp','catalog.cpp','icons.cpp','json.cpp','local_stats.cpp','sounds.cpp','translate.cpp')|ForEach-Object{Join-Path $project ('native/editor/'+$_)}
+$editorSources=@('editor.cpp','app.cpp','app_values.cpp','app_staging.cpp','app_widgets.cpp','app_page.cpp','app_presets.cpp','app_mods_logs.cpp','app_sync.cpp','app_link.cpp','app_lobbies.cpp','app_keys.cpp','app_browse.cpp','app_views.cpp','canvas.cpp','catalog.cpp','icons.cpp','json.cpp','local_stats.cpp','sounds.cpp','translate.cpp')|ForEach-Object{Join-Path $project ('native/editor/'+$_)}
 & $zig c++ @common -shared -Wall -Werror -Wno-unused-parameter -s @editorSources @built `
     -ld3d11 -ld3d12 -ldxgi -ld3dcompiler_47 -ldwmapi -lgdi32 -lole32 -luser32 -o (Join-Path $out 'hellforge_editor.dll')
 if($LASTEXITCODE){throw 'The editor did not compile.'}
@@ -130,6 +130,16 @@ if($Test){
     if($LASTEXITCODE){throw 'The translation test did not compile.'}
     & (Join-Path $testOut 'translate_test.exe')
     if($LASTEXITCODE){throw 'The translation test failed.'}
+    $linkFolder=Join-Path $testOut ('link-'+[Guid]::NewGuid().ToString('N')) # the link test starts from an empty folder
+    New-Item -ItemType Directory $linkFolder|Out-Null
+    $linkObjects=@($built|Where-Object {[IO.Path]::GetFileName($_) -notlike 'imgui_impl_*'})
+    $linkSources=@($editorSources|Where-Object {[IO.Path]::GetFileName($_) -ne 'editor.cpp'})
+    & $zig c++ -target x86_64-windows-gnu -O1 -std=c++17 -Wall -Werror -Wno-unused-parameter -I (Join-Path $project 'native/mod-sdk') -I $imgui `
+        -DIMGUI_DISABLE_OBSOLETE_FUNCTIONS (Join-Path $project 'native/editor/test/link_test.cpp') @linkSources @linkObjects `
+        -ldwmapi -lgdi32 -lole32 -luser32 -o (Join-Path $testOut 'link_test.exe')
+    if($LASTEXITCODE){throw 'The editor link test did not compile.'}
+    & (Join-Path $testOut 'link_test.exe') $linkFolder
+    if($LASTEXITCODE){throw 'The editor link test failed.'}
     & $zig c++ -target x86_64-windows-gnu -O1 -std=c++17 -Wall -Werror (Join-Path $project 'native/editor/test/range_test.cpp') `
         -o (Join-Path $testOut 'range_test.exe')
     if($LASTEXITCODE){throw 'The range test did not compile.'}

@@ -189,6 +189,15 @@ static bool PresetValue(const Row* row, const std::string& key, const hfjson::Va
     return Valid(row, v.AsNumber(), out, why);
 }
 
+static bool FieldsByKey(const hfjson::Value& root, std::map<std::string, const hfjson::Value*>* byKey)
+{
+    const hfjson::Value* fields = root.Find("fields", hfjson::Value::Array);
+    if (fields == nullptr) return false;
+    for (const hfjson::Value& f : fields->items)
+        if (f.kind == hfjson::Value::Object && !f.GetString("key").empty()) if (const hfjson::Value* v = f.Find("value")) (*byKey)[f.GetString("key")] = v;
+    return true;
+}
+
 /* A preset's fields by key (a key twice: the last value, as HD2R Editor does), into the file read into root; false
  * (said in a toast) when there are none to read. */
 static bool PresetFields(const PresetFile& p, hfjson::Value* root, std::map<std::string, const hfjson::Value*>* byKey)
@@ -197,10 +206,7 @@ static bool PresetFields(const PresetFile& p, hfjson::Value* root, std::map<std:
     if (!p.error.empty() || !hfjson::ReadFile(p.path, &text)) { Toast("The preset cannot be read", ERROR_); return false; }
     if (text.size() >= 3 && (unsigned char)text[0] == 0xEF) text.erase(0, 3);
     if (!hfjson::Parse(text, root, &error)) { Toast("The preset is not JSON: " + error, ERROR_); return false; }
-    const hfjson::Value* fields = root->Find("fields");
-    if (fields == nullptr || fields->kind != hfjson::Value::Array) { Toast("The preset has no fields", ERROR_); return false; }
-    for (const hfjson::Value& f : fields->items)
-        if (f.kind == hfjson::Value::Object && !f.GetString("key").empty()) if (const hfjson::Value* v = f.Find("value")) (*byKey)[f.GetString("key")] = v;
+    if (!FieldsByKey(*root, byKey)) { Toast("The preset has no fields", ERROR_); return false; }
     return true;
 }
 
@@ -266,6 +272,18 @@ static std::string SkippedFamilies(const std::map<std::string, int>& skipped, in
     return families;
 }
 
+/* Every field staged; what came of it, in words. */
+static std::string StageAll(const std::map<std::string, const hfjson::Value*>& byKey, ImportCount& count)
+{
+    for (int pass = 0; pass < 2; pass++) /* the projectile swaps first: they decide which round's rows apply */
+        for (auto& e : byKey) ImportKey(e.first, *e.second, pass, count);
+    int skip;
+    std::string families = SkippedFamilies(count.skipped, &skip);
+    return (skip ? ", " + std::to_string(skip) + " with no HellForge row yet (" + families + ")" : "") +
+        (count.locked ? ", " + std::to_string(count.locked) + " for a weapon's own round while the preset swaps it" : "") +
+        (count.refused ? ", " + std::to_string(count.refused) + " refused (" + count.firstWhy + (count.refused > 1 ? ", ..." : "") + ")" : "");
+}
+
 void ImportPreset(const PresetFile& p)
 {
     if (RefuseLocked()) return;
@@ -273,20 +291,24 @@ void ImportPreset(const PresetFile& p)
     std::map<std::string, const hfjson::Value*> byKey;
     if (!PresetFields(p, &root, &byKey)) return;
     ImportCount count;
-    for (int pass = 0; pass < 2; pass++) /* the projectile swaps first: they decide which round's rows apply */
-        for (auto& e : byKey) ImportKey(e.first, *e.second, pass, count);
-    int skip;
-    std::string families = SkippedFamilies(count.skipped, &skip);
+    std::string rest = StageAll(byKey, count);
     g_presetResult.shown = true;
     g_presetResult.name = root.GetString("name", p.file);
-    g_presetResult.text = std::to_string(count.staged) + " staged (APPLY writes them)" +
-        (skip ? ", " + std::to_string(skip) + " with no HellForge row yet (" + families + ")" : "") +
-        (count.locked ? ", " + std::to_string(count.locked) + " for a weapon's own round while the preset swaps it" : "") +
-        (count.refused ? ", " + std::to_string(count.refused) + " refused (" + count.firstWhy + (count.refused > 1 ? ", ..." : "") + ")" : "");
+    g_presetResult.text = std::to_string(count.staged) + " staged (APPLY writes them)" + rest;
     g_presetResult.colour = count.staged ? OK : PENDING;
     g_host.api->log(g_host.mod, "editor: preset %s: %s", g_presetResult.name.c_str(), g_presetResult.text.c_str());
     Sound(count.staged ? sounds::APPLY : sounds::ERROR_);
     Toast(std::to_string(count.staged) + " preset value" + (count.staged == 1 ? "" : "s") + " staged from " + g_presetResult.name, count.staged ? OK : PENDING);
+}
+
+std::string StageFields(const hfjson::Value& root, std::set<const Row*>* set)
+{
+    std::map<std::string, const hfjson::Value*> byKey;
+    if (!FieldsByKey(root, &byKey)) return "no fields";
+    ImportCount count;
+    std::string rest = StageAll(byKey, count);
+    set->swap(count.done);
+    return std::to_string(count.staged) + " fields" + rest;
 }
 
 /* A value's name among the key's names, else its number. */
@@ -381,31 +403,40 @@ static hfjson::Value PresetEncode(const Row* row, double v)
     return hfjson::Value::MakeNumber(v, row->Whole());
 }
 
-/* A structured key's rows and their values: saved, else as shown. */
-static std::map<const Row*, double> KeyValues(const std::string& key)
+/* A structured key's rows and their values: saved, else as shown; staged: with what is staged. */
+static std::map<const Row*, double> KeyValues(const std::string& key, bool staged)
 {
     std::map<const Row*, double> values;
     auto range = g_catalog.byHd2r.equal_range(key);
     for (auto it = range.first; it != range.second; ++it)
     {
         double s;
-        if (Saved(it->second, &s)) values[it->second] = s;
-        else if (RowView view = ViewOf(it->second, false); view.has) values[it->second] = view.value;
+        if (!staged && Saved(it->second, &s)) values[it->second] = s;
+        else if (RowView view = ViewOf(it->second, staged); view.has) values[it->second] = view.value;
     }
     return values;
 }
 
-/* The saved changes by preset key (a key once, from its first row), and the structured keys' values from all their rows. */
-static void CollectFields(std::map<std::string, std::pair<const Row*, double>>& fields, std::map<std::string, hfjson::Value>& structured)
+/* The rows a preset is written from: the saved ones, or those with a value staged. */
+static std::vector<const Row*> PresetRows(bool staged)
 {
-    for (const Row* row : SavedRows())
+    if (!staged) return SavedRows();
+    std::vector<const Row*> rows;
+    for (auto& p : g_pending) if (!p.second.reset && !p.first->hd2r.empty()) rows.push_back(p.first);
+    return rows;
+}
+
+/* The changes by preset key (a key once, from its first row), and the structured keys' values from all their rows. */
+static void CollectFields(std::map<std::string, std::pair<const Row*, double>>& fields, std::map<std::string, hfjson::Value>& structured, bool staged)
+{
+    for (const Row* row : PresetRows(staged))
     {
-        double v;
-        if (row->hd2r.empty() || !Saved(row, &v)) continue;
+        double v = staged ? g_pending[row].value : 0;
+        if (row->hd2r.empty() || (!staged && !Saved(row, &v))) continue;
         auto as = row->hd2rAs.find(row->hd2r[0]);
         if (as == row->hd2rAs.end()) { fields.emplace(row->hd2r[0], std::make_pair(row, v)); continue; }
         if (structured.count(row->hd2r[0])) continue;
-        hfjson::Value value = PresetEncodeStructured(row->hd2r[0], as->second, KeyValues(row->hd2r[0]));
+        hfjson::Value value = PresetEncodeStructured(row->hd2r[0], as->second, KeyValues(row->hd2r[0], staged));
         if (!value.IsNull()) structured[row->hd2r[0]] = value;
         fields.emplace(row->hd2r[0], std::make_pair(row, v));
     }
@@ -433,46 +464,120 @@ static hfjson::Value FieldList(const std::map<std::string, std::pair<const Row*,
     return list;
 }
 
-/* The saved changes written as a preset named name at path, then the list read again with it selected: how many
- * fields, or -1 (toasted) when there is nothing to write or it could not be written. */
-static int WritePreset(const std::wstring& path, const std::string& name)
+std::string PresetText(const std::string& name, int* written, bool staged, bool backup)
 {
     std::map<std::string, std::pair<const Row*, double>> fields;
     std::map<std::string, hfjson::Value> structured; /* flags, named values, slot lists: from every slot's row */
-    CollectFields(fields, structured);
-    if (fields.empty()) { Toast("Nothing to save: no change is saved yet", PENDING); return -1; }
+    CollectFields(fields, structured, staged);
     SYSTEMTIME now;
     GetSystemTime(&now);
     char created[32];
     snprintf(created, sizeof created, "%04d-%02d-%02dT%02d:%02d:%02dZ", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
     hfjson::Value root;
     root.kind = hfjson::Value::Object;
-    int written = 0;
-    hfjson::Value list = FieldList(fields, structured, &written);
+    hfjson::Value list = FieldList(fields, structured, written);
     root.members.emplace_back("format", hfjson::Value::MakeString("hd2r-editor-preset"));
     root.members.emplace_back("version", hfjson::Value::MakeNumber(1, true));
     root.members.emplace_back("name", hfjson::Value::MakeString(name.substr(0, 40)));
     root.members.emplace_back("editor", hfjson::Value::MakeString("HellForge"));
     root.members.emplace_back("runtime", hfjson::Value::MakeString(g_catalog.hd2rRuntime));
     root.members.emplace_back("created", hfjson::Value::MakeString(created));
+    if (backup) root.members.emplace_back("backup", hfjson::Value::MakeBool(true)); /* the editor may delete it again */
     root.members.emplace_back("fields", list);
+    return hfjson::Write(root);
+}
+
+/* The saved changes written as a preset named name at path, then the list read again with it selected: how many
+ * fields, or -1 (toasted) when there is nothing to write or it could not be written. */
+static int WritePreset(const std::wstring& path, const std::string& name)
+{
+    if (SavedRows().empty()) { Toast("Nothing to save: no change is saved yet", PENDING); return -1; }
+    int written = 0;
+    std::string text = PresetText(name, &written);
     CreateDirectoryW(PresetWriteFolder().c_str(), nullptr);
-    if (!hfjson::WriteAtomically(path, hfjson::Write(root))) { Toast("The preset could not be written", ERROR_); return -1; }
+    if (!hfjson::WriteAtomically(path, text)) { Toast("The preset could not be written", ERROR_); return -1; }
     ScanPresets();
     for (int i = 0; i < (int)g_presets.size(); i++) if (g_presets[i].path == path) g_preset = i;
     Sound(sounds::APPLY);
     return written;
 }
 
+static std::string Stamped(const char* what)
+{
+    SYSTEMTIME now;
+    GetSystemTime(&now);
+    char name[64];
+    snprintf(name, sizeof name, "%s %04d-%02d-%02d %02d%02d%02d", what, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    return name;
+}
+
+constexpr size_t BACKUPS_KEPT = 10; /* of each kind: a sandboxed session copies out 100 presets at most, the player's own among them */
+
+/* "<what> 2026-12-28 075727.hd2rpreset.json", as Stamped names them. */
+static bool IsBackupName(const std::wstring& file, const std::wstring& what)
+{
+    static const std::wstring shape = L" 0000-00-00 000000.hd2rpreset.json";
+    if (file.size() != what.size() + shape.size() || file.compare(0, what.size(), what) != 0) return false;
+    for (size_t i = 0; i < shape.size(); i++)
+    {
+        wchar_t c = file[what.size() + i];
+        if (shape[i] == L'0' ? c < L'0' || c > L'9' : c != shape[i]) return false;
+    }
+    return true;
+}
+
+/* Still as the editor wrote it: SAVE OVER makes it the player's own preset, without the mark. */
+static bool IsBackupFile(const std::wstring& path)
+{
+    std::string text, error;
+    hfjson::Value root;
+    return hfjson::ReadFile(path, &text) && hfjson::Parse(text, &root, &error) && root.GetBool("backup");
+}
+
+/* The oldest backups of a kind go, never the one just written (the clock may have been set back). */
+static void PruneBackups(const std::wstring& what, const std::wstring& written)
+{
+    std::vector<std::wstring> names;
+    WIN32_FIND_DATAW found;
+    HANDLE find = FindFirstFileW((PresetWriteFolder() + L"\\" + what + L" *.hd2rpreset.json").c_str(), &found);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do
+        if (!(found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && IsBackupName(found.cFileName, what) && found.cFileName != written)
+            names.push_back(found.cFileName);
+    while (FindNextFileW(find, &found));
+    FindClose(find);
+    std::sort(names.begin(), names.end());
+    for (size_t i = 0; i + BACKUPS_KEPT - 1 < names.size(); i++)
+        if (std::wstring path = PresetWriteFolder() + L"\\" + names[i]; IsBackupFile(path)) DeleteFileW(path.c_str());
+}
+
+static bool Backup(const char* what, bool staged)
+{
+    if (PresetRows(staged).empty()) return true;
+    std::string name = Stamped(what);
+    int written = 0;
+    CreateDirectoryW(PresetWriteFolder().c_str(), nullptr);
+    std::wstring file = hfjson::Wide(name) + L".hd2rpreset.json";
+    if (!hfjson::WriteAtomically(PresetWriteFolder() + L"\\" + file, PresetText(name, &written, staged, true))) return false;
+    PruneBackups(hfjson::Wide(what), file);
+    return true;
+}
+
+bool BackupPreset()
+{
+    if (!Backup("Backup", false) || !Backup("Backup staged", true)) return false;
+    /* the player may be in PRESETS: the one they selected stays selected */
+    std::wstring selected = g_preset >= 0 && g_preset < (int)g_presets.size() ? g_presets[g_preset].path : L"";
+    ScanPresets();
+    for (int i = 0; i < (int)g_presets.size(); i++) if (g_presets[i].path == selected) g_preset = i;
+    return true;
+}
+
 static std::string Changes(int n) { return std::to_string(n) + " saved change" + (n == 1 ? "" : "s"); }
 
 static void ExportPreset()
 {
-    SYSTEMTIME now;
-    GetSystemTime(&now);
-    char stamp[32];
-    snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d%02d%02d", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    std::string name = std::string("HellForge ") + stamp;
+    std::string name = Stamped("HellForge");
     int written = WritePreset(PresetWriteFolder() + L"\\" + hfjson::Wide(name) + L".hd2rpreset.json", name);
     if (written >= 0) Toast(Changes(written) + " exported as " + name, OK);
 }

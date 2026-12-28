@@ -1,0 +1,197 @@
+/* The editor's API for other mods (hellforge_editor.h): what they ask is done as the editor's own EXPORT, IMPORT and
+ * APPLY would. */
+#include <algorithm>
+#include <deque>
+#include "app_internal.h"
+#include "hellforge_editor.h"
+
+namespace editorapp
+{
+constexpr size_t LINK_ASKED = 16, LINK_BARS = 8;
+
+struct Asked { uint32_t ticket, what; int state; std::string mod, text; };
+/* Asked from any thread, answered by Tick: only the queue is shared, so an asker never waits for a frame. */
+static SRWLOCK g_linkLock = SRWLOCK_INIT;
+static std::deque<Asked> g_asked;
+static uint32_t g_ticket;
+
+static std::string ModName(HfMod* mod) { return mod != nullptr ? g_host.api->mod_id(mod) : "a mod"; }
+
+static uint32_t LinkAsk(HfMod* mod, uint32_t what, const char* text, uint32_t bytes)
+{
+    if (what < HF_EDITOR_READ || what > HF_EDITOR_REPLACE || bytes > HF_EDITOR_TEXT_MAX || (bytes > 0 && text == nullptr)) return 0;
+    std::string name = ModName(mod);
+    AcquireSRWLockExclusive(&g_linkLock);
+    if (g_asked.size() >= LINK_ASKED) g_asked.pop_front(); /* an answer nobody fetched */
+    if (++g_ticket == 0) g_ticket = 1;
+    uint32_t ticket = g_ticket;
+    g_asked.push_back({ticket, what, HF_EDITOR_WAITING, name, std::string(text != nullptr ? text : "", bytes)});
+    ReleaseSRWLockExclusive(&g_linkLock);
+    return ticket;
+}
+
+static int LinkAnswer(uint32_t ticket, char* text, uint32_t capacity, uint32_t* bytes)
+{
+    int state = HF_EDITOR_UNKNOWN;
+    AcquireSRWLockExclusive(&g_linkLock);
+    auto found = std::find_if(g_asked.begin(), g_asked.end(), [&](const Asked& a) { return a.ticket == ticket; });
+    if (found != g_asked.end())
+    {
+        state = found->state;
+        if (state != HF_EDITOR_WAITING)
+        {
+            *bytes = (uint32_t)found->text.size();
+            if (text != nullptr && capacity >= *bytes) { memcpy(text, found->text.data(), *bytes); g_asked.erase(found); }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_linkLock);
+    return state;
+}
+
+/* The mods' requests over the window, in the order they came up; only the first shows. */
+constexpr ULONGLONG BAR_STALE_MS = 1000, BAR_ARMED_MS = 600;
+struct Bar { HfMod* mod = nullptr; uint32_t id = 0, flags = 0, pressed = 0; std::string text, yes, no; ULONGLONG since = 0, at = 0; };
+static std::vector<Bar> g_bars;
+
+static bool BarStale(const Bar& bar) { return GetTickCount64() - bar.at > BAR_STALE_MS; }
+static std::string TextOf(const char* text) { return text != nullptr ? text : ""; }
+
+/* The mod's bar, put at the end when it is a new one; g_linkLock held. nullptr: too many. */
+static Bar* BarOf(HfMod* mod, uint32_t id)
+{
+    g_bars.erase(std::remove_if(g_bars.begin(), g_bars.end(), [&](const Bar& b) { return BarStale(b) || (b.mod == mod && b.id != id); }), g_bars.end());
+    for (Bar& b : g_bars) if (b.mod == mod) return &b;
+    if (g_bars.size() >= LINK_BARS) return nullptr;
+    g_bars.emplace_back();
+    g_bars.back().mod = mod;
+    g_bars.back().id = id;
+    return &g_bars.back();
+}
+
+static void TakeBarOff(HfMod* mod)
+{
+    g_bars.erase(std::remove_if(g_bars.begin(), g_bars.end(), [&](const Bar& b) { return b.mod == mod; }), g_bars.end());
+}
+
+static uint32_t LinkBar(HfMod* mod, const HfEditorBar* asked)
+{
+    uint32_t bits = g_windowShown ? HF_EDITOR_OPEN : 0u;
+    if (asked != nullptr && asked->size < sizeof *asked) return bits;
+    AcquireSRWLockExclusive(&g_linkLock);
+    if (asked == nullptr) TakeBarOff(mod);
+    else if (Bar* bar = BarOf(mod, asked->id))
+    {
+        bar->at = GetTickCount64();
+        bar->flags = asked->flags;
+        bar->text = TextOf(asked->text);
+        bar->yes = TextOf(asked->yes);
+        bar->no = TextOf(asked->no);
+        bits |= bar->pressed;
+        bar->pressed = 0;
+    }
+    ReleaseSRWLockExclusive(&g_linkLock);
+    return bits;
+}
+
+/* The bar to draw: one that takes another's place, or comes up as the window opens, starts its wait for a click anew. */
+static bool FirstBar(Bar* out)
+{
+    static ULONGLONG drawn;
+    static HfMod* mod;
+    static uint32_t id;
+    ULONGLONG now = GetTickCount64();
+    bool any = false;
+    AcquireSRWLockExclusive(&g_linkLock);
+    for (Bar& b : g_bars)
+    {
+        if (BarStale(b)) continue;
+        if (b.mod != mod || b.id != id || now - drawn > BAR_STALE_MS) b.since = now;
+        mod = b.mod; id = b.id; drawn = now;
+        *out = b;
+        any = true;
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_linkLock);
+    return any;
+}
+
+static void PressBar(const Bar& pressed, uint32_t button)
+{
+    AcquireSRWLockExclusive(&g_linkLock);
+    for (Bar& b : g_bars) if (b.mod == pressed.mod && b.id == pressed.id) b.pressed = button;
+    ReleaseSRWLockExclusive(&g_linkLock);
+    if (button == HF_EDITOR_YES && (pressed.flags & HF_EDITOR_YES_CLOSES)) g_host.close();
+}
+
+void DrawLinkBar()
+{
+    Bar bar;
+    if (SyncShown() || !FirstBar(&bar)) return;
+    const float h = 46, button = 120;
+    float buttons = (bar.yes.empty() ? 0 : button + 10) + (bar.no.empty() ? 0 : button + 10);
+    float w = std::min(980.0f, g_cv.width - 40), x = floorf(g_cv.width / 2 - g_cv.ox - w / 2), y = 10 - g_cv.oy;
+    g_cv.Rect(x - 3, y - 3, w + 6, h + 6, SHADOW, 9);
+    g_cv.Rect(x, y, w, h, PANEL_ALT, 9);
+    g_cv.Frame(x, y, w, h, GOLD, 10);
+    g_cv.Hit(x, y, w, h, ui::Id("link.bar")); /* a click beside the buttons is not the page's under it */
+    g_cv.Text(bar.text, x + 18, y + h / 2, Raw(T(SZ_LABEL, TEXT, ui::BODY, ui::LEFT, w - 36 - buttons, 12)));
+    uint32_t pressed = 0;
+    if (!bar.yes.empty() && Button(bar.yes, {x + w - buttons, y + 7, button, h - 14}, PRIMARY, ui::Id("link.yes"), 10)) pressed = HF_EDITOR_YES;
+    if (!bar.no.empty() && Button(bar.no, {x + w - button - 10, y + 7, button, h - 14}, DANGER, ui::Id("link.no"), 10)) pressed = HF_EDITOR_NO;
+    /* not a click meant for what was there before it came up */
+    if (pressed != 0 && GetTickCount64() - bar.since >= BAR_ARMED_MS) PressBar(bar, pressed);
+}
+
+/* The preset applied over the saved changes, or instead of them. What the player has staged and not applied stays
+ * staged, but for the fields the preset sets. */
+static int ApplyFor(const std::string& text, bool instead, std::string* answer)
+{
+    if (Locked()) { *answer = "The editor is read-only: this lobby plays with its host's stats"; return HF_EDITOR_REFUSED; }
+    hfjson::Value root;
+    std::string error;
+    if (!hfjson::Parse(text, &root, &error)) { *answer = "The preset is not JSON: " + error; return HF_EDITOR_REFUSED; }
+    if (!BackupPreset()) { *answer = "A backup of your changes could not be saved, so nothing was applied"; return HF_EDITOR_REFUSED; }
+    std::map<const Row*, Pend> staged;
+    staged.swap(g_pending);
+    if (instead) StageResetAll();
+    std::set<const Row*> set;
+    *answer = StageFields(root, &set);
+    Apply();
+    for (auto& p : staged)
+    {
+        const std::vector<Row*>& same = g_catalog.Siblings(p.first);
+        if (std::none_of(same.begin(), same.end(), [&](const Row* s) { return set.count(s) != 0; }) && !set.count(p.first)) g_pending.insert(p);
+    }
+    g_markVersion++;
+    return HF_EDITOR_DONE;
+}
+
+static int AnswerFor(const Asked& asked, std::string* answer)
+{
+    if (!g_catalogOk) { *answer = "The editor has no catalogue: " + g_catalogError; return HF_EDITOR_REFUSED; }
+    if (asked.what != HF_EDITOR_READ) return ApplyFor(asked.text, asked.what == HF_EDITOR_REPLACE, answer);
+    int written = 0;
+    *answer = PresetText("HellForge", &written);
+    return HF_EDITOR_DONE;
+}
+
+void LinkTick()
+{
+    Asked next{0, 0, HF_EDITOR_WAITING, "", ""};
+    AcquireSRWLockShared(&g_linkLock);
+    auto waiting = std::find_if(g_asked.begin(), g_asked.end(), [](const Asked& a) { return a.state == HF_EDITOR_WAITING; });
+    if (waiting != g_asked.end()) next = *waiting;
+    ReleaseSRWLockShared(&g_linkLock);
+    if (next.ticket == 0) return;
+    std::string answer;
+    int state = AnswerFor(next, &answer);
+    if (next.what != HF_EDITOR_READ) g_host.api->log(g_host.mod, "editor: %s's preset: %s", next.mod.c_str(), answer.c_str());
+    AcquireSRWLockExclusive(&g_linkLock);
+    for (Asked& a : g_asked) if (a.ticket == next.ticket) { a.state = state; a.text.swap(answer); }
+    ReleaseSRWLockExclusive(&g_linkLock);
+}
+
+static const HfEditorApi g_editorApi = {sizeof(HfEditorApi), LinkAsk, LinkAnswer, LinkBar};
+} // namespace editorapp
+
+extern "C" HF_MOD_EXPORT const HfEditorApi* hf_editor_api(void) { return &editorapp::g_editorApi; }

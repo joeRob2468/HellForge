@@ -760,9 +760,10 @@ void Tick()
     static ULONGLONG next, nextNotice;
     ULONGLONG now = GetTickCount64();
     if (now >= nextNotice) { nextNotice = now + 250; ReadNotice(); }
-    if (!g_catalogOk || g_modRole == -1) return;
+    if (!g_catalogOk || g_modRole == -1) { if (!g_catalogOk) LinkTick(); return; }
     if (now >= next) { next = now + 250; ReadSession(); }
     SyncModValues();
+    LinkTick();
     if (g_windowShown || !g_holdersRead) HolderTick(500); /* closed: the first pass only, so the marks are ready when it opens */
 }
 
@@ -801,6 +802,7 @@ void Frame(ImDrawList* list, float width, float height, float dt)
     if (g_catalogOk || g_sync.on || g_lobbies.on) HandleKeys();
     else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) g_host.close();
     Draw();
+    DrawLinkBar();
     DrawNotice();
     if (g_cv.Clicked()) Sound(sounds::CLICK);
     g_cv.End();

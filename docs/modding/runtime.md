@@ -306,6 +306,23 @@ static void StratagemBounce(HfMod* mod, HfEvent event, void* user)
 - Live edits last for the session and are renewed if the game reloads its data. Nothing is saved: an editor saves into
   a stats file.
 
+### The editor's API
+
+A player's saved change wins over a mod's live edit, and only the in-game editor saves them. A mod that shares or
+manages the player's changes asks the editor through `hellforge_editor.h`, whose comments give the details:
+
+| Call | What it does |
+|---|---|
+| `ask` | Reads the saved changes as a preset, merges a preset into them, or replaces them with one |
+| `answer` | How a request stands, and its text: the preset, what was applied, or why not |
+| `bar` | Asks the player something over the open editor, with up to two buttons |
+
+- Presets go through the editor's own IMPORT and APPLY, so values are checked and saved the same way.
+- Before it applies one, the editor keeps the saved and the staged changes as `Backup` presets, the newest
+  10 of each.
+- It refuses while it is read-only, for a player joined to a host's stats.
+- Ask the player before you replace their changes.
+
 ### Reading values
 
 `get_live` returns `now` (what the record holds) and `base`: the value without the Local Stats mod and live edits,
