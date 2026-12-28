@@ -49,7 +49,7 @@ std::string g_language = "auto";
 int g_logSource;
 Edit g_edit;
 std::set<std::string> g_open;
-std::atomic<float> g_uiScale{1};
+float g_uiScale = 1;
 ToastLine g_toast;
 GlobalSearch g_gsearch;
 int g_change;
@@ -362,7 +362,7 @@ static void SyncModValues()
 static void Layout(float width, float height, float* ox, float* oy, float* s)
 {
     float base = height / 1080.0f, sw = width / base, sh = 1080.0f;
-    float k = std::min(std::min(g_uiScale.load(), sw / (PANEL_W + 24)), sh / (PANEL_MIN_H + 24));
+    float k = std::min(std::min(g_uiScale, sw / (PANEL_W + 24)), sh / (PANEL_MIN_H + 24));
     k = std::max(k, 0.5f);
     g_scaleNow = k;
     float W = sw / k, H = sh / k;

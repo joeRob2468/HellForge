@@ -147,7 +147,7 @@ extern int g_logSource; /* the LOGS tab's source from the settings (0 HellForge'
 struct Edit { bool on = false; const Row* row = nullptr; std::string buffer; bool fresh = false; };
 extern Edit g_edit;
 extern std::set<std::string> g_open; /* the headers open (every one starts closed), per item: kept in editor-settings.json */
-extern std::atomic<float> g_uiScale; /* other mods' threads read it (app_link.cpp) */
+extern float g_uiScale;
 struct ToastLine { bool on = false; std::string text; ImU32 colour = TEXT; float time = 0; };
 extern ToastLine g_toast;
 struct GlobalSearch { std::string text; int index = 0; };

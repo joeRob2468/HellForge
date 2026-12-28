@@ -317,8 +317,6 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 | `answer` | How a request stands, and its text: the preset, what was applied, or why not |
 | `bar` | Asks the player something over the open editor, with up to two buttons |
 | `changes` | A number that moves whenever the saved changes do, so you know when to read them again |
-| `theme` | The editor's colours and the player's interface size, to draw a panel that looks like it |
-| `sound` | Plays one of the editor's menu sounds |
 
 - Presets go through the editor's own IMPORT and APPLY, so values are checked and saved the same way.
 - The editor keeps no copy of what a merge or a replace overwrites. Read the changes first, so that you can put them back.

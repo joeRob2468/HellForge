@@ -174,25 +174,11 @@ static void TestChanges()
     Check(moved(), "on a reload");
 }
 
-static void TestThemeAndSound()
+static void TestOlderEditor()
 {
-    struct { HfEditorTheme theme; uint32_t after; } room;
-    memset(&room, 0xEE, sizeof room);
-    room.theme.size = sizeof room.theme;
-    g_uiScale = 1.25f;
-    Check(g_editor->theme(&room.theme) == 1 && room.theme.scale == 1.25f && room.theme.panel == PANEL && room.theme.line == LINE_STRONG &&
-        room.theme.gold == 0xFF2CC7FFu && room.theme.pending == PENDING && room.after == 0xEEEEEEEEu, "the theme, with the player's size");
-    g_uiScale = 1;
-    memset(&room, 0xEE, sizeof room);
-    room.theme.size = sizeof room;
-    Check(g_editor->theme(&room.theme) == 1 && room.theme.size == sizeof room && room.after == 0xEEEEEEEEu, "a newer mod's longer struct: the rest is left alone");
-    memset(&room, 0xEE, sizeof room);
-    room.theme.size = offsetof(HfEditorTheme, pending);
-    Check(g_editor->theme(&room.theme) == 0 && room.theme.panel == 0xEEEEEEEEu && g_editor->theme(nullptr) == 0, "one too short is refused, untouched");
-    for (uint32_t kind : {0u, 3u, 4u, 0xFFFFFFFFu}) g_editor->sound(kind);
     HfEditorApi older = *g_editor;
     older.size = offsetof(HfEditorApi, changes);
-    Check(HF_EDITOR_HAS(g_editor, sound) && HF_EDITOR_HAS(&older, bar) && !HF_EDITOR_HAS(&older, changes), "a mod sees what an older editor lacks");
+    Check(HF_EDITOR_HAS(g_editor, changes) && HF_EDITOR_HAS(&older, bar) && !HF_EDITOR_HAS(&older, changes), "a mod sees what an older editor lacks");
 }
 
 static void TestWrongAsks()
@@ -314,7 +300,7 @@ int main(int argc, char** argv)
     TestReport();
     TestResets();
     TestChanges();
-    TestThemeAndSound();
+    TestOlderEditor();
     Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer);
     TestQueue();
     TestLeftOut();

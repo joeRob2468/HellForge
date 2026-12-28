@@ -249,24 +249,7 @@ void LinkTick()
 /* Each of the two only goes up, so their sum moves with either. */
 static uint32_t LinkChanges(void) { return localstats::Version() + g_choiceVersion.load(); }
 
-static_assert(IM_COL32(1, 2, 3, 4) == 0x04030201, "HfEditorTheme's colours are 0xAABBGGRR");
-constexpr uint32_t THEME_FIRST = offsetof(HfEditorTheme, pending) + sizeof(uint32_t); /* the struct as first shipped */
-
-static int LinkTheme(HfEditorTheme* out)
-{
-    if (out == nullptr || out->size < THEME_FIRST) return 0;
-    const HfEditorTheme theme = {out->size, g_uiScale.load(), PANEL, PANEL_ALT, HEADER, LINE_STRONG, TEXT, DIM, FAINT, INVERSE, GOLD, HOVER, ERROR_, OK, PENDING};
-    memcpy(out, &theme, std::min((size_t)out->size, sizeof theme));
-    return 1;
-}
-
-static void LinkSound(uint32_t kind)
-{
-    static const sounds::Kind KINDS[] = {sounds::CLICK, sounds::BACK, sounds::APPLY, sounds::ERROR_}; /* HF_EDITOR_SOUND_... */
-    if (kind < sizeof KINDS / sizeof KINDS[0]) Sound(KINDS[kind]);
-}
-
-static const HfEditorApi g_editorApi = {sizeof(HfEditorApi), LinkAsk, LinkAnswer, LinkBar, LinkChanges, LinkTheme, LinkSound};
+static const HfEditorApi g_editorApi = {sizeof(HfEditorApi), LinkAsk, LinkAnswer, LinkBar, LinkChanges};
 } // namespace editorapp
 
 extern "C" HF_MOD_EXPORT const HfEditorApi* hf_editor_api(void) { return &editorapp::g_editorApi; }
