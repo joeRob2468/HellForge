@@ -460,40 +460,31 @@ static hfjson::Value PresetEncode(const Row* row, double v)
     return hfjson::Value::MakeNumber(v, row->Whole());
 }
 
-/* A structured key's rows and their values: saved, else as shown; staged: with what is staged. */
-static std::map<const Row*, double> KeyValues(const std::string& key, bool staged)
+/* A structured key's rows and their values: saved, else as shown. */
+static std::map<const Row*, double> KeyValues(const std::string& key)
 {
     std::map<const Row*, double> values;
     auto range = g_catalog.byHd2r.equal_range(key);
     for (auto it = range.first; it != range.second; ++it)
     {
         double s;
-        if (!staged && Saved(it->second, &s)) values[it->second] = s;
-        else if (RowView view = ViewOf(it->second, staged); view.has) values[it->second] = view.value;
+        if (Saved(it->second, &s)) values[it->second] = s;
+        else if (RowView view = ViewOf(it->second, false); view.has) values[it->second] = view.value;
     }
     return values;
 }
 
-/* The rows a preset is written from: the saved ones, or those with a value staged. */
-static std::vector<const Row*> PresetRows(bool staged)
+/* The saved changes by preset key (a key once, from its first row), and the structured keys' values from all their rows. */
+static void CollectFields(std::map<std::string, std::pair<const Row*, double>>& fields, std::map<std::string, hfjson::Value>& structured)
 {
-    if (!staged) return SavedRows();
-    std::vector<const Row*> rows;
-    for (auto& p : g_pending) if (!p.second.reset && !p.first->hd2r.empty()) rows.push_back(p.first);
-    return rows;
-}
-
-/* The changes by preset key (a key once, from its first row), and the structured keys' values from all their rows. */
-static void CollectFields(std::map<std::string, std::pair<const Row*, double>>& fields, std::map<std::string, hfjson::Value>& structured, bool staged)
-{
-    for (const Row* row : PresetRows(staged))
+    for (const Row* row : SavedRows())
     {
-        double v = staged ? g_pending[row].value : 0;
-        if (row->hd2r.empty() || (!staged && !Saved(row, &v))) continue;
+        double v;
+        if (row->hd2r.empty() || !Saved(row, &v)) continue;
         auto as = row->hd2rAs.find(row->hd2r[0]);
         if (as == row->hd2rAs.end()) { fields.emplace(row->hd2r[0], std::make_pair(row, v)); continue; }
         if (structured.count(row->hd2r[0])) continue;
-        hfjson::Value value = PresetEncodeStructured(row->hd2r[0], as->second, KeyValues(row->hd2r[0], staged));
+        hfjson::Value value = PresetEncodeStructured(row->hd2r[0], as->second, KeyValues(row->hd2r[0]));
         if (!value.IsNull()) structured[row->hd2r[0]] = value;
         fields.emplace(row->hd2r[0], std::make_pair(row, v));
     }
@@ -538,11 +529,11 @@ static hfjson::Value LeftOut(const hfjson::Value& fields)
     return list;
 }
 
-std::string PresetText(const std::string& name, int* written, int flags)
+std::string PresetText(const std::string& name, int* written, bool leftOut)
 {
     std::map<std::string, std::pair<const Row*, double>> fields;
     std::map<std::string, hfjson::Value> structured; /* flags, named values, slot lists: from every slot's row */
-    CollectFields(fields, structured, (flags & PRESET_STAGED) != 0);
+    CollectFields(fields, structured);
     SYSTEMTIME now;
     GetSystemTime(&now);
     char created[32];
@@ -556,8 +547,7 @@ std::string PresetText(const std::string& name, int* written, int flags)
     root.members.emplace_back("editor", hfjson::Value::MakeString("HellForge"));
     root.members.emplace_back("runtime", hfjson::Value::MakeString(g_catalog.hd2rRuntime));
     root.members.emplace_back("created", hfjson::Value::MakeString(created));
-    if (flags & PRESET_BACKUP) root.members.emplace_back("backup", hfjson::Value::MakeBool(true));
-    if (flags & PRESET_LEFT_OUT) root.members.emplace_back("left_out", LeftOut(list));
+    if (leftOut) root.members.emplace_back("left_out", LeftOut(list));
     root.members.emplace_back("fields", list);
     return hfjson::Write(root);
 }
@@ -566,9 +556,9 @@ std::string PresetText(const std::string& name, int* written, int flags)
  * fields, or -1 (toasted) when there is nothing to write or it could not be written. */
 static int WritePreset(const std::wstring& path, const std::string& name)
 {
-    if (SavedRows().empty()) { Toast("Nothing to save: no change is saved yet", PENDING); return -1; }
     int written = 0;
     std::string text = PresetText(name, &written);
+    if (written == 0) { Toast("Nothing to save: no change is saved yet", PENDING); return -1; }
     CreateDirectoryW(PresetWriteFolder().c_str(), nullptr);
     if (!hfjson::WriteAtomically(path, text)) { Toast("The preset could not be written", ERROR_); return -1; }
     ScanPresets();
@@ -577,145 +567,15 @@ static int WritePreset(const std::wstring& path, const std::string& name)
     return written;
 }
 
-static std::string Stamped(const char* what)
-{
-    SYSTEMTIME now;
-    GetSystemTime(&now);
-    char name[64];
-    snprintf(name, sizeof name, "%s %04d-%02d-%02d %02d%02d%02d", what, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    return name;
-}
-
-constexpr size_t BACKUPS_KEPT = 10; /* of each kind: a sandboxed session copies out 100 presets at most, the player's own among them */
-
-/* "<what> 2026-12-28 075727.hd2rpreset.json", as Stamped names them. */
-static bool IsBackupName(const std::wstring& file, const std::wstring& what)
-{
-    static const std::wstring shape = L" 0000-00-00 000000.hd2rpreset.json";
-    if (file.size() != what.size() + shape.size() || file.compare(0, what.size(), what) != 0) return false;
-    for (size_t i = 0; i < shape.size(); i++)
-    {
-        wchar_t c = file[what.size() + i];
-        if (shape[i] == L'0' ? c < L'0' || c > L'9' : c != shape[i]) return false;
-    }
-    return true;
-}
-
-/* Still as the editor wrote it: SAVE OVER makes it the player's own preset, without the mark. title: its name. */
-static bool IsBackupFile(const std::wstring& path, std::string* title = nullptr)
-{
-    std::string text, error;
-    hfjson::Value root;
-    if (!hfjson::ReadFile(path, &text) || !hfjson::Parse(text, &root, &error) || !root.GetBool("backup")) return false;
-    if (title != nullptr) *title = root.GetString("name");
-    return true;
-}
-
-static std::vector<std::wstring> BackupNames(const std::wstring& what)
-{
-    std::vector<std::wstring> names;
-    WIN32_FIND_DATAW found;
-    HANDLE find = FindFirstFileW((PresetWriteFolder() + L"\\" + what + L" *.hd2rpreset.json").c_str(), &found);
-    if (find == INVALID_HANDLE_VALUE) return names;
-    do
-        if (!(found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && IsBackupName(found.cFileName, what))
-            names.push_back(found.cFileName);
-    while (FindNextFileW(find, &found));
-    FindClose(find);
-    std::sort(names.begin(), names.end());
-    return names;
-}
-
-/* The backups under one title: how many, and those that may go, oldest first. */
-struct Titled { size_t count = 0; std::vector<std::wstring> old; };
-
-/* The editor's own among these files, by title; one named by its date has none. written: the one that stays. */
-static std::map<std::string, Titled> ByTitle(const std::vector<std::wstring>& names, const std::wstring& written)
-{
-    std::map<std::string, Titled> titles;
-    for (const std::wstring& name : names)
-    {
-        std::string title;
-        if (!IsBackupFile(PresetWriteFolder() + L"\\" + name, &title)) continue;
-        if (hfjson::Wide(title) + L".hd2rpreset.json" == name) title.clear();
-        titles[title].count++;
-        if (name != written) titles[title].old.push_back(name);
-    }
-    return titles;
-}
-
-/* a loses one before b: it has more, or as many and an older one. */
-static bool GoesFirst(const Titled& a, const Titled& b)
-{
-    if (a.old.empty() || b.old.empty()) return !a.old.empty();
-    return a.count != b.count ? a.count > b.count : a.old[0] < b.old[0];
-}
-
-/* Past BACKUPS_KEPT the title with the most loses its oldest, so a mod that applies often pushes out only its own.
- * Never the one just written (the clock may have been set back). */
-static void PruneBackups(const std::wstring& what, const std::wstring& written)
-{
-    const std::vector<std::wstring> names = BackupNames(what);
-    if (names.size() <= BACKUPS_KEPT) return;
-    std::map<std::string, Titled> titles = ByTitle(names, written);
-    size_t kept = 0;
-    for (auto& t : titles) kept += t.second.count;
-    for (; kept > BACKUPS_KEPT; kept--)
-    {
-        Titled& most = std::min_element(titles.begin(), titles.end(), [](const auto& a, const auto& b) { return GoesFirst(a.second, b.second); })->second;
-        if (most.old.empty()) return;
-        DeleteFileW((PresetWriteFolder() + L"\\" + most.old[0]).c_str());
-        most.old.erase(most.old.begin());
-        most.count--;
-    }
-}
-
-/* At most 40 bytes, cut between characters. */
-static std::string Title(const std::string& text)
-{
-    size_t n = 40;
-    if (text.size() <= n) return text;
-    while (n > 0 && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
-    return text.substr(0, n);
-}
-
-/* The last backup of each kind this game wrote. */
-struct Written { std::wstring path; std::string fields; };
-static Written g_lastBackup[2];
-
-static bool Backup(const char* what, bool staged, const std::string& title)
-{
-    if (PresetRows(staged).empty()) return true;
-    std::string name = Stamped(what);
-    int written = 0;
-    std::string text = PresetText(title.empty() ? name : title, &written, PRESET_BACKUP | (staged ? PRESET_STAGED : 0));
-    std::string fields = text.substr(text.find("\"fields\""));
-    const Written& last = g_lastBackup[staged];
-    if (fields == last.fields && !last.path.empty() && IsBackupFile(last.path)) return true; /* it holds the same */
-    CreateDirectoryW(PresetWriteFolder().c_str(), nullptr);
-    std::wstring file = hfjson::Wide(name) + L".hd2rpreset.json", path = PresetWriteFolder() + L"\\" + file;
-    if (!hfjson::WriteAtomically(path, text)) return false;
-    g_lastBackup[staged] = {path, fields};
-    PruneBackups(hfjson::Wide(what), file);
-    return true;
-}
-
-bool BackupPreset(const std::string& title)
-{
-    std::string shown = Title(title);
-    if (!Backup("Backup", false, shown) || !Backup("Backup staged", true, shown)) return false;
-    /* the player may be in PRESETS: the one they selected stays selected */
-    std::wstring selected = g_preset >= 0 && g_preset < (int)g_presets.size() ? g_presets[g_preset].path : L"";
-    ScanPresets();
-    for (int i = 0; i < (int)g_presets.size(); i++) if (g_presets[i].path == selected) g_preset = i;
-    return true;
-}
-
 static std::string Changes(int n) { return std::to_string(n) + " saved change" + (n == 1 ? "" : "s"); }
 
 static void ExportPreset()
 {
-    std::string name = Stamped("HellForge");
+    SYSTEMTIME now;
+    GetSystemTime(&now);
+    char stamp[32];
+    snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d%02d%02d", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    std::string name = std::string("HellForge ") + stamp;
     int written = WritePreset(PresetWriteFolder() + L"\\" + hfjson::Wide(name) + L".hd2rpreset.json", name);
     if (written >= 0) Toast(Changes(written) + " exported as " + name, OK);
 }

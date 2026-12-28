@@ -323,14 +323,9 @@ void ImportPreset(const PresetFile& p);
 struct StagedFields { std::string said; std::set<std::string> applied; std::map<std::string, std::string> left; std::set<const Row*> rows; };
 /* Stages a parsed preset's fields and, with resets, the resets it lists under "reset". */
 StagedFields StageFields(const hfjson::Value& root, bool resets);
-/* STAGED: the staged changes in place of the saved ones. BACKUP: marked as the editor's own, which it may delete again.
- * LEFT_OUT: the saved changes a preset cannot hold are listed beside the fields. */
-enum PresetFlag { PRESET_STAGED = 1, PRESET_BACKUP = 2, PRESET_LEFT_OUT = 4 };
-/* The changes as a preset's text; *written how many fields it has. */
-std::string PresetText(const std::string& name, int* written, int flags = 0);
-/* The saved changes kept as a "Backup" preset, the staged ones as "Backup staged", the newest 10 of each; false when
- * one could not be. title: what the list calls it, "" its date. */
-bool BackupPreset(const std::string& title);
+/* The saved changes as a preset's text; *written how many fields it has. leftOut: those a preset cannot hold are listed
+ * beside the fields. */
+std::string PresetText(const std::string& name, int* written, bool leftOut = false);
 /* What other mods asked of the editor, one thing a frame (app_link.cpp). */
 void LinkTick();
 /* Another mod's request over the window, with its buttons. */

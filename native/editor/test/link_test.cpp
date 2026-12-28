@@ -64,16 +64,6 @@ static int Ask(uint32_t what, const std::string& text, std::string* answer)
 }
 
 static double Saved(const char* key) { double v; return localstats::Get("weapons", "Gun", key, &v) ? v : -1; }
-static int Backups(const std::wstring& folder, const wchar_t* named = L"Backup 2")
-{
-    WIN32_FIND_DATAW found;
-    HANDLE find = FindFirstFileW((folder + L"\\presets\\" + named + L"*.hd2rpreset.json").c_str(), &found);
-    if (find == INVALID_HANDLE_VALUE) return 0;
-    int n = 1;
-    while (FindNextFileW(find, &found)) n++;
-    FindClose(find);
-    return n;
-}
 
 /* A frame of the open window on a 1920x1080 screen, the mouse at x, y (the bar is centred at the top). */
 static void OpenFrame(float x, float y, bool down)
@@ -145,17 +135,14 @@ static void TestReport()
     Check(Ask(HF_EDITOR_MERGE | HF_EDITOR_REPORT, "{nonsense", &answer) == HF_EDITOR_REFUSED && answer.find("not JSON") != std::string::npos, "a refusal is still in words");
 }
 
-static void TestResets(const std::wstring& folder)
+static void TestResets()
 {
     Clean();
     std::string answer;
     Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":20},{\"key\":\"pw|gun|b\",\"value\":30},{\"key\":\"pw|gun|own\",\"value\":8}"), &answer);
-    Sleep(1100);
-    int backups = Backups(folder);
     Report r = AskReport(HF_EDITOR_MERGE, Resets("{\"key\":\"pw|gun|b\",\"value\":31}", "\"pw|gun|a\",\"pw|gun|a\",\"pw|gun|b\",\"pw|gun|c\",\"no|such\",7"));
     Check(r.applied == 1 && r.reset == 1 && r.left == 0 && Saved("a") == -1 && g_game.count(0) == 0, "a reset goes back to default; one with nothing saved is no error");
     Check(Saved("b") == 31 && Saved("own") == 8, "a field wins over its reset, the rest stay");
-    Check(Backups(folder) == std::min(backups + 1, 10), "one backup for both");
     r = AskReport(HF_EDITOR_MERGE, Resets(DONOR, "\"pw|gun|own\""));
     Check(r.reset == 1 && Saved("own") == -1 && Saved("swap") == 77, "a swap and its own round's reset");
     r = AskReport(HF_EDITOR_MERGE, Resets("{\"key\":\"pw|gun|own\",\"value\":9}", "\"pw|gun|swap\""));
@@ -262,37 +249,6 @@ static void TestQueue()
     Tick();
 }
 
-/* How the newest backup is called in the list, "" none. */
-static std::string NewestTitle()
-{
-    std::wstring newest;
-    std::string title;
-    for (const PresetFile& p : g_presets)
-        if (hfjson::Wide(p.file).compare(0, 8, L"Backup 2") == 0 && hfjson::Wide(p.file) > newest) { newest = hfjson::Wide(p.file); title = p.name; }
-    return title;
-}
-
-static std::string Titled(const char* title, const char* value)
-{
-    return std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,\"backup_name\":\"") + title + "\",\"fields\":[{\"key\":\"pw|gun|b\",\"value\":" + value + "}]}";
-}
-
-/* Names, and a mod that applies often. Backups are named by the second, so each new one waits for the next. */
-static void TestBackupNames(const std::wstring& folder)
-{
-    std::string answer;
-    Sleep(1100);
-    int before = Backups(folder);
-    Check(Ask(2, Titled("Before a long title that ends in an \xC3\xA9\xC3\xA9\xC3\xA9", "41"), &answer) == 1 && Backups(folder) == before + 1 &&
-        NewestTitle() == "Before a long title that ends in an \xC3\xA9\xC3\xA9", "a backup has the mod's name, cut between characters");
-    Sleep(1100);
-    Check(Ask(2, Titled("Often", "43"), &answer) == 1 && Backups(folder) == before + 2, "the next one has its own");
-    Sleep(1100);
-    Check(Ask(2, Titled("Often", "44"), &answer) == 1 && Backups(folder) == before + 3, "under the same name too");
-    Sleep(1100);
-    Check(Ask(2, Titled("Same", "44"), &answer) == 1 && Ask(2, Titled("Same", "44"), &answer) == 1 && Backups(folder) == before + 4, "and nothing is kept twice");
-}
-
 /* A saved change without a preset key: the read names it, and a file does not hold it. */
 static void TestLeftOut()
 {
@@ -305,33 +261,6 @@ static void TestLeftOut()
     Check(PresetText("x", &written).find("left_out") == std::string::npos, "but not in a file");
     StageReset(g_catalog.Entry("weapons", "Gun", "nokey"));
     Apply();
-}
-
-/* Old backups of the editor's go; what is the player's stays, whatever its name. */
-static void TestPruning(const std::wstring& folder)
-{
-    auto put = [&](const std::wstring& name, const char* mark) {
-        hfjson::WriteAtomically(folder + L"\\presets\\" + name + L".hd2rpreset.json", std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,") + mark + "\"fields\":[]}");
-    };
-    auto there = [&](const std::wstring& name) { return GetFileAttributesW((folder + L"\\presets\\" + name + L".hd2rpreset.json").c_str()) != INVALID_FILE_ATTRIBUTES; };
-    for (int i = 10; i < 30; i++) put(L"Backup 2020-01-01 0000" + std::to_wstring(i), "\"backup\":true,");
-    put(L"Backup 2019-01-01 000000", "");
-    put(L"Backup 2019-01-01 000000 mine", "\"backup\":true,");
-    put(L"HellForge 2019-01-01 000000", "");
-    Stage(g_catalog.Entry("weapons", "Gun", "c"), 5);
-    std::string answer;
-    Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":35}"), &answer); /* the next one has something new to keep */
-    Check(Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":36}"), &answer) == 1 && !there(L"Backup 2020-01-01 000010") && there(L"Backup 2020-01-01 000029"), "the oldest backups go, the newest stay");
-    Check(Backups(folder, L"Backup 2") <= 12, "ten or so are left");
-    Check(there(L"Backup 2019-01-01 000000") && there(L"Backup 2019-01-01 000000 mine") && there(L"HellForge 2019-01-01 000000"),
-        "one saved over, one renamed and an export are the player's: kept");
-    Check(Backups(folder, L"Backup staged ") >= 1, "the staged ones are counted on their own");
-    put(L"Backup 2018-01-01 000000", "\"backup\":true,\"name\":\"Rare\",");
-    for (int i = 10; i < 25; i++) put(L"Backup 2021-01-01 0000" + std::to_wstring(i), "\"backup\":true,\"name\":\"Busy\",");
-    Sleep(1100);
-    Check(Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":37}"), &answer) == 1 && there(L"Backup 2018-01-01 000000") && !there(L"Backup 2021-01-01 000010") &&
-        there(L"Backup 2021-01-01 000024"), "a name with many loses its oldest, not another's only one");
-    Check(Backups(folder, L"Backup 2") <= 12, "and ten or so are left again");
 }
 
 int main(int argc, char** argv)
@@ -365,7 +294,6 @@ int main(int argc, char** argv)
 
     Check(Ask(2, Preset("{\"key\":\"pw|gun|a\",\"value\":20},{\"key\":\"pw|gun|b\",\"value\":30}"), &answer) == 1, "a preset is applied");
     Check(g_game[0] == 20 && g_game[4] == 30 && Saved("a") == 20 && Saved("b") == 30 && g_saves == 1, "in the game, in Local Stats, and a save asked for");
-    Check(Backups(wide) == 0, "nothing to back up the first time");
     Check(localstats::Save(folder + "\\mods", &error) && !localstats::Pending(), "it saves");
     Check(Ask(1, "", &answer) == 1 && answer.find("pw|gun|a") != std::string::npos && answer.find("pw|gun|b") != std::string::npos &&
         answer.find("pw|gun|c") == std::string::npos, "the changes are read back, and only those");
@@ -376,9 +304,6 @@ int main(int argc, char** argv)
     Stage(b, 78);
     Check(Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":35}"), &answer) == 1 && Saved("a") == 20 && Saved("b") == 35, "a merge leaves the other changes alone");
     Check(g_pending.count(c) == 1 && g_pending[c].value == 77 && g_pending.count(b) == 0 && Saved("c") == -1, "what the player staged stays staged, but for the field merged");
-    Check(Backups(wide) == 1, "the changes before it are kept as a backup");
-
-    Check(Backups(wide, L"Backup staged ") == 1, "and what was staged as one of its own");
 
     Check(Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer) == 1, "a preset is applied instead of the changes");
     Check(Saved("a") == -1 && g_game.count(0) == 0 && Saved("b") == 35 && g_game[4] == 35 && Saved("d") == 50, "the others are back to default, the one it shares stays");
@@ -387,14 +312,12 @@ int main(int argc, char** argv)
     Check(g_editor->ask(nullptr, 9, "", 0) == 0 && g_editor->ask(nullptr, 2, nullptr, 5) == 0, "a wrong ask is refused at once");
     TestWrongAsks();
     TestReport();
-    TestResets(wide);
+    TestResets();
     TestChanges();
     TestThemeAndSound();
-    Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer); /* something to back up */
+    Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer);
     TestQueue();
     TestLeftOut();
-    TestBackupNames(wide);
-    TestPruning(wide);
     TestBars();
     g_now.role = HF_SESSION_JOINER;
     g_now.version++;

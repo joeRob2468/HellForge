@@ -321,11 +321,9 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 | `sound` | Plays one of the editor's menu sounds |
 
 - Presets go through the editor's own IMPORT and APPLY, so values are checked and saved the same way.
-- Before it applies one, the editor keeps the saved and the staged changes as `Backup` presets, 10 of each at most.
-- `"backup_name"` in the preset names them. Past 10, the name with the most loses its oldest, so a mod that applies often
-  pushes out only its own.
+- The editor keeps no copy of what a merge or a replace overwrites. Read the changes first, so that you can put them back.
 - A few changes have no key a preset can hold. `HF_EDITOR_READ` names them under `"left_out"`. A replace resets them and
-  no backup has them, so tell the player first.
+  you cannot put them back, so tell the player first.
 - With `HF_EDITOR_REPORT` the answer is JSON, with the reason for each key left out.
 - A preset to merge can list keys under `"reset"`: their saved changes go back to default in the same apply.
 - It refuses while it is read-only, for a player joined to a host's stats.

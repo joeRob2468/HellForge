@@ -211,7 +211,6 @@ static Answered ApplyFor(const std::string& text, uint32_t what)
     hfjson::Value root;
     std::string error;
     if (!hfjson::Parse(text, &root, &error)) return Refused("The preset is not JSON: " + error);
-    if (!BackupPreset(root.GetString("backup_name"))) return Refused("A backup of your changes could not be saved, so nothing was applied");
     std::map<const Row*, Pend> staged;
     staged.swap(g_pending);
     if (instead) StageResetAll();
@@ -229,7 +228,7 @@ static Answered AnswerFor(const Asked& asked)
     if (!g_catalogOk) return Refused("The editor has no catalogue: " + g_catalogError);
     if (Applies(asked.what)) return ApplyFor(asked.text, asked.what);
     int written = 0;
-    return {HF_EDITOR_DONE, PresetText("HellForge", &written, PRESET_LEFT_OUT), ""};
+    return {HF_EDITOR_DONE, PresetText("HellForge", &written, true), ""};
 }
 
 void LinkTick()
