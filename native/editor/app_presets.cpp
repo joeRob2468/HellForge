@@ -211,8 +211,16 @@ static bool PresetFields(const PresetFile& p, hfjson::Value* root, std::map<std:
 }
 
 /* What an import did: values staged, left out (for a weapon's own round while the preset swaps it), refused (the first
- * refusal's reason) and skipped (keys with no row yet, by family), and the rows staged. */
-struct ImportCount { int staged = 0, locked = 0, refused = 0; std::map<std::string, int> skipped; std::string firstWhy; std::set<const Row*> done; };
+ * refusal's reason) and skipped (keys with no row yet, by family), the rows staged, and each key's own outcome. */
+struct ImportCount
+{
+    int staged = 0, locked = 0, refused = 0;
+    std::map<std::string, int> skipped;
+    std::string firstWhy;
+    std::set<const Row*> done;
+    std::set<std::string> applied;
+    std::map<std::string, std::string> left; /* why; a slot list's key may be in applied too, for its other slots */
+};
 
 /* The preset's value for one of its key's rows; counted: the key's value was counted already (a slot list stages several
  * rows: one value of the preset). */
@@ -224,12 +232,21 @@ static void ImportRow(const Row* row, const std::string& key, const hfjson::Valu
     {
         if (!counted) count.refused++;
         counted = true;
+        count.left.emplace(key, why);
         if (count.firstWhy.empty()) count.firstWhy = row->object->name + SEP + row->label + ": " + why;
         return;
     }
-    if (pass == 1 && !LockOf(row).empty()) { if (!counted) count.locked++; counted = true; return; }
+    if (std::string lock = pass == 1 ? LockOf(row) : ""; !lock.empty())
+    {
+        if (!counted) count.locked++;
+        counted = true;
+        count.left.emplace(key, lock);
+        return;
+    }
     count.done.insert(row);
     Stage(row, value);
+    if (IsApLabel(row) && value != 0 && ViewOf(row).value != value) count.left.emplace(key, "every trait slot holds a trait");
+    else count.applied.insert(key);
     if (!counted) count.staged++;
     counted = true;
 }
@@ -241,6 +258,7 @@ static void ImportKey(const std::string& key, const hfjson::Value& stored, int p
     if (range.first == range.second)
     {
         if (pass == 0) count.skipped[key.substr(0, key.find('|'))]++;
+        count.left.emplace(key, "no HellForge row yet");
         return;
     }
     bool counted = false; /* a slot list stages several rows: one value of the preset */
@@ -301,14 +319,53 @@ void ImportPreset(const PresetFile& p)
     Toast(std::to_string(count.staged) + " preset value" + (count.staged == 1 ? "" : "s") + " staged from " + g_presetResult.name, count.staged ? OK : PENDING);
 }
 
-std::string StageFields(const hfjson::Value& root, std::set<const Row*>* set)
+/* The keys a preset names but gives no value: FieldsByKey passes over them. */
+static void NoteValueless(const hfjson::Value& root, const std::map<std::string, const hfjson::Value*>& byKey, std::map<std::string, std::string>* left)
+{
+    const hfjson::Value* fields = root.Find("fields", hfjson::Value::Array);
+    if (fields == nullptr) return;
+    for (const hfjson::Value& f : fields->items)
+        if (std::string key = f.GetString("key"); !key.empty() && !byKey.count(key)) left->emplace(key, "it has no value");
+}
+
+/* The keys under "reset", but for those with a field: the field wins. */
+static std::set<std::string> ResetKeys(const hfjson::Value& root, const std::map<std::string, const hfjson::Value*>& byKey)
+{
+    std::set<std::string> keys;
+    if (const hfjson::Value* reset = root.Find("reset", hfjson::Value::Array))
+        for (const hfjson::Value& key : reset->items)
+            if (key.kind == hfjson::Value::String && !byKey.count(key.Str())) keys.insert(key.Str());
+    return keys;
+}
+
+/* The saved rows of these keys staged back to default, but for the bytes a field of the preset set. */
+static void StageResets(const std::set<std::string>& keys, const std::set<const Row*>& set)
+{
+    if (keys.empty()) return;
+    for (const Row* row : SavedRows())
+    {
+        if (row->hd2r.empty() || !keys.count(row->hd2r[0]) || set.count(row)) continue;
+        const std::vector<Row*>& same = g_catalog.Siblings(row);
+        if (std::none_of(same.begin(), same.end(), [&](const Row* s) { return set.count(s) != 0; })) StageReset(row);
+    }
+}
+
+StagedFields StageFields(const hfjson::Value& root, bool resets)
 {
     std::map<std::string, const hfjson::Value*> byKey;
-    if (!FieldsByKey(root, &byKey)) return "no fields";
     ImportCount count;
+    bool any = FieldsByKey(root, &byKey);
+    NoteValueless(root, byKey, &count.left);
+    std::set<std::string> reset = resets ? ResetKeys(root, byKey) : std::set<std::string>();
+    /* Before the fields, since a projectile back to its own unlocks its round's rows; and again after them, since a
+     * swap among the fields drops what is staged for that round. */
+    StageResets(reset, {});
     std::string rest = StageAll(byKey, count);
-    set->swap(count.done);
-    return std::to_string(count.staged) + " fields" + rest;
+    StageResets(reset, count.done);
+    for (auto& e : byKey)
+        if (!count.applied.count(e.first)) count.left.emplace(e.first, "another key of the preset sets the same value");
+    for (auto& l : count.left) count.applied.erase(l.first);
+    return {any ? std::to_string(count.staged) + " fields" + rest : "no fields", count.applied, count.left, count.done};
 }
 
 /* A value's name among the key's names, else its number. */

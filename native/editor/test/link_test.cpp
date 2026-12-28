@@ -1,6 +1,6 @@
 /* The editor's link (app_link.cpp) as another mod uses it, on the editor's own code with a small catalogue and a
  * stand-in SDK: the changes read, a preset merged over them, one applied instead of them, what the player staged kept,
- * and a joined player's read-only editor refusing. Usage: link_test.exe <empty folder of its own> */
+ * tries, reports and resets, and a joined player's read-only editor refusing. Usage: link_test.exe <empty folder of its own> */
 #include <stdio.h>
 #include <string.h>
 #include "../app_internal.h"
@@ -36,10 +36,10 @@ static int GetLive(HfMod*, HfRef, const HfField* field, HfLiveValue* out)
     return 1;
 }
 
-static std::string RowText(const char* key, int offset)
+static std::string RowText(const char* key, int offset, const char* more = "]")
 {
     return std::string("{\"label\":\"") + key + "\",\"cat\":\"weapons\",\"target\":\"Gun\",\"key\":\"" + key + "\",\"component\":\"TestSettings\",\"ref\":\"1\","
-        "\"offset\":" + std::to_string(offset) + ",\"type\":\"f32\",\"min\":0,\"max\":1000,\"applies\":\"now\",\"link\":\"" + key + "\",\"hd2r\":[\"pw|gun|" + key + "\"]}";
+        "\"offset\":" + std::to_string(offset) + ",\"type\":\"f32\",\"min\":0,\"max\":1000,\"applies\":\"now\",\"link\":\"" + key + "\",\"hd2r\":[\"pw|gun|" + key + "\"" + more + "}";
 }
 
 static std::string Preset(const char* fields) { return std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,\"name\":\"t\",\"fields\":[") + fields + "]}"; }
@@ -90,6 +90,161 @@ static void Click(float x, float y)
 }
 
 static void Wait(HfMod* mod, const HfEditorBar& bar) { for (int i = 0; i < 7; i++) { Sleep(100); g_editor->bar(mod, &bar); OpenFrame(5, 5, false); } }
+
+static const char* const DONOR = "{\"key\":\"pw|gun|swap\",\"value\":{\"ref\":\"output\",\"id\":\"donor\"}}";
+static std::string Resets(const char* fields, const char* keys)
+{
+    std::string text = Preset(fields);
+    return text.substr(0, text.size() - 1) + ",\"reset\":[" + keys + "]}";
+}
+
+/* A report's counts, and why it left this key ("" when it did not). */
+struct Report { int state = -1, applied = -1, reset = -1; size_t left = 0; std::map<std::string, std::string> why; };
+static Report AskReport(uint32_t what, const std::string& preset)
+{
+    Report out;
+    std::string answer, error;
+    hfjson::Value root;
+    out.state = Ask(what | HF_EDITOR_REPORT, preset, &answer);
+    if (!hfjson::Parse(answer, &root, &error)) return out;
+    out.applied = (int)root.GetNumber("applied", -1);
+    out.reset = (int)root.GetNumber("reset", -1);
+    if (const hfjson::Value* left = root.Find("left", hfjson::Value::Array))
+        for (const hfjson::Value& one : left->items) { out.left++; out.why[one.GetString("key")] = one.GetString("why"); }
+    return out;
+}
+
+/* From nothing saved and nothing staged. */
+static void Clean()
+{
+    std::string answer;
+    Ask(HF_EDITOR_REPLACE, Preset(""), &answer);
+    Discard();
+}
+
+static void TestTry(const std::wstring& folder)
+{
+    Clean();
+    std::string answer, before, staged;
+    Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":20},{\"key\":\"pw|gun|b\",\"value\":30}"), &answer);
+    const Row* own = g_catalog.Entry("weapons", "Gun", "own");
+    Stage(own, 44);
+    StageReset(g_catalog.Entry("weapons", "Gun", "b"));
+    Sleep(1100); /* a backup's name is its second: another one would show */
+    int backups = Backups(folder), stagedBackups = Backups(folder, L"Backup staged "), saves = g_saves;
+    uint32_t changes = g_editor->changes();
+    auto game = g_game;
+    g_toast.text = "the player's";
+    std::string preset = Resets((std::string(DONOR) + ",{\"key\":\"pw|gun|b\",\"value\":31}").c_str(), "\"pw|gun|a\"");
+    std::string tried, done;
+    Check(Ask(HF_EDITOR_MERGE | HF_EDITOR_TRY, preset, &tried) == HF_EDITOR_DONE && tried == "2 fields, 1 back to default", "a try says what would come of it");
+    Report replaced = AskReport(HF_EDITOR_REPLACE | HF_EDITOR_TRY, Preset("{\"key\":\"pw|gun|c\",\"value\":9}"));
+    Check(replaced.applied == 1 && replaced.reset == 2, "and of a replace: the others back to default");
+    Check(Saved("a") == 20 && Saved("b") == 30 && Saved("swap") == -1 && g_game == game && g_saves == saves && g_editor->changes() == changes, "nothing is applied or saved");
+    Check(g_pending.size() == 2 && g_pending[own].value == 44 && !g_pending[own].reset && g_pending[g_catalog.Entry("weapons", "Gun", "b")].reset, "what is staged is as it was");
+    Check(Backups(folder) == backups && Backups(folder, L"Backup staged ") == stagedBackups && g_toast.text == "the player's", "no backup, and no toast");
+    Check(Ask(HF_EDITOR_MERGE, preset, &done) == HF_EDITOR_DONE && done == tried, "the merge itself says the same");
+}
+
+static void TestReport()
+{
+    Clean();
+    Report all = AskReport(HF_EDITOR_MERGE, Preset((std::string(DONOR) + ",{\"key\":\"pw|gun|a\",\"value\":20},{\"key\":\"pw|gun|own\",\"value\":5},"
+        "{\"key\":\"pw|gun|b\",\"value\":\"much\"},{\"key\":\"pw|gun|c\",\"value\":5000},{\"key\":\"en|bug|x\",\"value\":1},{\"key\":\"pw|gun|d\"},"
+        "{\"key\":\"pw|gun|e\",\"value\":6},{\"key\":\"pw|gun|e2\",\"value\":7}").c_str()));
+    Check(all.state == HF_EDITOR_DONE && all.applied == 3 && all.reset == 0 && all.left == 6, "a report counts what took and lists the rest");
+    Check(all.why["en|bug|x"] == "no HellForge row yet" && all.why["pw|gun|own"].find("own round") != std::string::npos, "no row, and the own round of a swapped weapon");
+    Check(all.why["pw|gun|b"] == "not a number" && !all.why["pw|gun|c"].empty() && !all.why["pw|gun|d"].empty() && !all.why["pw|gun|e2"].empty(), "refused, without a value, and one value twice");
+    Check(Saved("swap") == 77 && Saved("a") == 20 && Saved("e") == 6 && Saved("own") == -1 && Saved("c") == -1, "as it says");
+    Report other = AskReport(HF_EDITOR_REPLACE, Preset("{\"key\":\"pw|gun|a\",\"value\":20}"));
+    Check(other.applied == 1 && other.reset == 2 && other.left == 0, "a replace counts what went back to default");
+    std::string answer;
+    Check(Ask(HF_EDITOR_MERGE | HF_EDITOR_REPORT, "{nonsense", &answer) == HF_EDITOR_REFUSED && answer.find("not JSON") != std::string::npos, "a refusal is still in words");
+}
+
+static void TestResets(const std::wstring& folder)
+{
+    Clean();
+    std::string answer;
+    Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":20},{\"key\":\"pw|gun|b\",\"value\":30},{\"key\":\"pw|gun|own\",\"value\":8}"), &answer);
+    Sleep(1100);
+    int backups = Backups(folder);
+    Report r = AskReport(HF_EDITOR_MERGE, Resets("{\"key\":\"pw|gun|b\",\"value\":31}", "\"pw|gun|a\",\"pw|gun|a\",\"pw|gun|b\",\"pw|gun|c\",\"no|such\",7"));
+    Check(r.applied == 1 && r.reset == 1 && r.left == 0 && Saved("a") == -1 && g_game.count(0) == 0, "a reset goes back to default; one with nothing saved is no error");
+    Check(Saved("b") == 31 && Saved("own") == 8, "a field wins over its reset, the rest stay");
+    Check(Backups(folder) == std::min(backups + 1, 10), "one backup for both");
+    r = AskReport(HF_EDITOR_MERGE, Resets(DONOR, "\"pw|gun|own\""));
+    Check(r.reset == 1 && Saved("own") == -1 && Saved("swap") == 77, "a swap and its own round's reset");
+    r = AskReport(HF_EDITOR_MERGE, Resets("{\"key\":\"pw|gun|own\",\"value\":9}", "\"pw|gun|swap\""));
+    Check(r.applied == 1 && r.reset == 1 && r.left == 0 && Saved("own") == 9 && Saved("swap") == -1, "the swap's reset frees its own round's fields");
+    r = AskReport(HF_EDITOR_REPLACE, Resets("{\"key\":\"pw|gun|own\",\"value\":9}", "\"pw|gun|own\""));
+    Check(r.applied == 1 && r.reset == 1 && Saved("own") == 9, "a replace ignores the list");
+}
+
+static void TestStagedRead()
+{
+    Clean();
+    std::string answer;
+    Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":20}"), &answer);
+    Stage(g_catalog.Entry("weapons", "Gun", "c"), 66);
+    StageReset(g_catalog.Entry("weapons", "Gun", "a"));
+    Check(Ask(HF_EDITOR_READ_STAGED, "", &answer) == HF_EDITOR_DONE && answer.find("pw|gun|c") != std::string::npos && answer.find("66") != std::string::npos &&
+        answer.find("pw|gun|a") == std::string::npos, "the staged values are read, not the saved ones");
+    Check(g_pending.size() == 2, "and stay staged");
+}
+
+static void TestChanges()
+{
+    Clean();
+    std::string answer;
+    uint32_t at = g_editor->changes();
+    auto moved = [&] { uint32_t was = at; at = g_editor->changes(); return at != was; };
+    for (int i = 0; i < 20; i++) Tick();
+    Stage(g_catalog.Entry("weapons", "Gun", "a"), 21);
+    Check(!moved(), "changes stays over idle frames and a staged value");
+    Apply();
+    Check(moved(), "and moves on an apply");
+    StageReset(g_catalog.Entry("weapons", "Gun", "a"));
+    Apply();
+    Check(moved(), "on a reset");
+    Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|perk\",\"value\":5}"), &answer);
+    Check(g_choice[0] == 5 && moved(), "on an armor perk, which the editor keeps itself");
+    Ask(HF_EDITOR_MERGE, Resets("", "\"pw|gun|perk\""), &answer);
+    Check(g_choice[0] == -1 && moved(), "and on its reset");
+    std::string error;
+    localstats::Load(g_host.modsFolder, &error);
+    Check(moved(), "on a reload");
+}
+
+static void TestThemeAndSound()
+{
+    struct { HfEditorTheme theme; uint32_t after; } room;
+    memset(&room, 0xEE, sizeof room);
+    room.theme.size = sizeof room.theme;
+    g_uiScale = 1.25f;
+    Check(g_editor->theme(&room.theme) == 1 && room.theme.scale == 1.25f && room.theme.panel == PANEL && room.theme.line == LINE_STRONG &&
+        room.theme.gold == 0xFF2CC7FFu && room.theme.pending == PENDING && room.after == 0xEEEEEEEEu, "the theme, with the player's size");
+    g_uiScale = 1;
+    memset(&room, 0xEE, sizeof room);
+    room.theme.size = sizeof room;
+    Check(g_editor->theme(&room.theme) == 1 && room.theme.size == sizeof room && room.after == 0xEEEEEEEEu, "a newer mod's longer struct: the rest is left alone");
+    memset(&room, 0xEE, sizeof room);
+    room.theme.size = offsetof(HfEditorTheme, pending);
+    Check(g_editor->theme(&room.theme) == 0 && room.theme.panel == 0xEEEEEEEEu && g_editor->theme(nullptr) == 0, "one too short is refused, untouched");
+    for (uint32_t kind : {0u, 3u, 4u, 0xFFFFFFFFu}) g_editor->sound(kind);
+    HfEditorApi older = *g_editor;
+    older.size = offsetof(HfEditorApi, changes);
+    Check(HF_EDITOR_HAS(g_editor, sound) && HF_EDITOR_HAS(&older, bar) && !HF_EDITOR_HAS(&older, changes), "a mod sees what an older editor lacks");
+}
+
+static void TestWrongAsks()
+{
+    bool refused = true;
+    const uint32_t WRONG[] = {0, 5, 9, HF_EDITOR_READ | HF_EDITOR_TRY, HF_EDITOR_READ_STAGED | HF_EDITOR_REPORT, HF_EDITOR_MERGE | 0x400u, HF_EDITOR_TRY, 0x80000002u};
+    for (uint32_t what : WRONG)
+        refused = refused && g_editor->ask(nullptr, what, "{}", 2) == 0;
+    Check(refused, "unknown bits, and a flag on a read, are refused at once");
+}
 
 /* A 980 wide bar from 470 to 1450, y 10 to 56: NO ends at 1440 and is 120 wide, YES is left of it. */
 static void TestBars()
@@ -160,9 +315,14 @@ int main(int argc, char** argv)
 {
     std::string folder = argc > 1 ? argv[1] : ".", answer, error;
     std::wstring wide = hfjson::Wide(folder);
-    hfjson::WriteAtomically(wide + L"\\editor-catalog.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"categories\":[{\"id\":\"weapons\",\"label\":\"Weapons\"}],\"files\":[\"w.json\"]}");
+    hfjson::WriteAtomically(wide + L"\\editor-catalog.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"categories\":[{\"id\":\"weapons\",\"label\":\"Weapons\"}],\"files\":[\"w.json\"],\"hd2r\":{\"outputs\":{\"donor\":77}}}");
     hfjson::WriteAtomically(wide + L"\\w.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"objects\":[{\"id\":\"gun\",\"name\":\"Gun\",\"category\":\"weapons\",\"page\":[{\"title\":\"T\",\"key\":\"t\","
-        "\"subs\":[{\"title\":\"S\",\"key\":\"s\",\"rows\":[" + RowText("a", 0) + "," + RowText("b", 4) + "," + RowText("c", 8) + "," + RowText("d", 12) + "]}]}]}]}");
+        "\"subs\":[{\"title\":\"S\",\"key\":\"s\",\"rows\":[" + RowText("a", 0) + "," + RowText("b", 4) + "," + RowText("c", 8) + "," + RowText("d", 12) + "," +
+        /* two keys on one value; a projectile and its own round's row; an armor perk, which the editor keeps itself */
+        RowText("e", 16, ",\"pw|gun|e2\"]") + "," + RowText("swap", 20, "],\"pick\":\"projectile\",\"hd2rKind\":\"projectile\"") + "," +
+        RowText("own", 24, "],\"fires\":\"swap\"") + "," +
+        RowText("perk", 28, "],\"choice\":\"armor\",\"hd2rKind\":\"passive\",\"options\":[{\"value\":-1,\"label\":\"Kit\"},{\"value\":5,\"label\":\"Five\"}]") +
+        "]}]}]}]}");
     HfApi api{};
     api.size = sizeof api;
     api.log = Log; api.build_id = Build; api.mod_id = ModId; api.session = Session; api.stats_source = StatsSource;
@@ -201,6 +361,14 @@ int main(int argc, char** argv)
 
     Check(Ask(2, "{nonsense", &answer) == 2 && !answer.empty() && Saved("b") == 35, "a broken preset is refused, with why");
     Check(g_editor->ask(nullptr, 9, "", 0) == 0 && g_editor->ask(nullptr, 2, nullptr, 5) == 0, "a wrong ask is refused at once");
+    TestWrongAsks();
+    TestTry(wide);
+    TestReport();
+    TestResets(wide);
+    TestStagedRead();
+    TestChanges();
+    TestThemeAndSound();
+    Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer); /* something to back up */
     TestQueue();
     TestPruning(wide);
     TestBars();

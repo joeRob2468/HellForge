@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <set>
@@ -146,7 +147,7 @@ extern int g_logSource; /* the LOGS tab's source from the settings (0 HellForge'
 struct Edit { bool on = false; const Row* row = nullptr; std::string buffer; bool fresh = false; };
 extern Edit g_edit;
 extern std::set<std::string> g_open; /* the headers open (every one starts closed), per item: kept in editor-settings.json */
-extern float g_uiScale;
+extern std::atomic<float> g_uiScale; /* other mods' threads read it (app_link.cpp) */
 struct ToastLine { bool on = false; std::string text; ImU32 colour = TEXT; float time = 0; };
 extern ToastLine g_toast;
 struct GlobalSearch { std::string text; int index = 0; };
@@ -167,6 +168,8 @@ LiveFrameReads& LiveFrame();
 struct Drag { std::string key; float trackY = 0, trackH = 0, thumb = 0; int count = 0, rows = 0; };
 extern Drag g_drag;
 extern unsigned g_markVersion;
+extern std::atomic<unsigned> g_choiceVersion; /* moves with the saved changes Local Stats does not hold: g_choice, g_mounts */
+extern bool g_quiet; /* a preset is staged only to say what would come of it: no toast */
 
 inline void Sound(sounds::Kind kind) { sounds::Request(kind); }
 void Toast(const std::string& text, ImU32 colour);
@@ -317,8 +320,10 @@ extern int g_preset;
 std::string Narrow(const std::wstring& text);
 void ScanPresets();
 void ImportPreset(const PresetFile& p);
-/* Stages a parsed preset's fields: what came of it, and the rows it set. */
-std::string StageFields(const hfjson::Value& root, std::set<const Row*>* set);
+/* What came of a preset staged for another mod: in words, by key (each in applied or left, with why), and the rows set. */
+struct StagedFields { std::string said; std::set<std::string> applied; std::map<std::string, std::string> left; std::set<const Row*> rows; };
+/* Stages a parsed preset's fields and, with resets, the resets it lists under "reset". */
+StagedFields StageFields(const hfjson::Value& root, bool resets);
 /* The saved changes, or the staged ones, as a preset's text; *written how many fields it has. */
 std::string PresetText(const std::string& name, int* written, bool staged = false, bool backup = false);
 /* The saved changes kept as a "Backup" preset, the staged ones as "Backup staged", the newest 10 of each; false when

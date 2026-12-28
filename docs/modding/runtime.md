@@ -313,15 +313,51 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 
 | Call | What it does |
 |---|---|
-| `ask` | Reads the saved changes as a preset, merges a preset into them, or replaces them with one |
+| `ask` | Reads the saved or the staged changes as a preset, merges a preset into the saved ones, or replaces them with one |
 | `answer` | How a request stands, and its text: the preset, what was applied, or why not |
 | `bar` | Asks the player something over the open editor, with up to two buttons |
+| `changes` | A number that moves whenever the saved changes do, so you know when to read them again |
+| `theme` | The editor's colours and the player's interface size, to draw a panel that looks like it |
+| `sound` | Plays one of the editor's menu sounds |
 
 - Presets go through the editor's own IMPORT and APPLY, so values are checked and saved the same way.
 - Before it applies one, the editor keeps the saved and the staged changes as `Backup` presets, the newest
   10 of each.
+- `HF_EDITOR_TRY` only says what a preset would do, and `HF_EDITOR_REPORT` answers in JSON, with the reason for each
+  key left out.
+- A preset to merge can list keys under `"reset"`: their saved changes go back to default in the same apply.
 - It refuses while it is read-only, for a player joined to a host's stats.
 - Ask the player before you replace their changes.
+- An older editor lacks the newer functions: check `HF_EDITOR_HAS(api, changes)` before you call one.
+
+Read the changes again whenever they move, from a function called every frame:
+
+```cpp
+#include <windows.h>
+#include <string>
+#include "hellforge_mod.h"
+#include "hellforge_editor.h"
+
+void Poll(HfMod* mod)
+{
+    static uint32_t seen, ticket;
+    const HfEditorApi* api = HfEditorFind();
+    if (api == nullptr || !HF_EDITOR_HAS(api, changes)) return;
+    if (ticket == 0)
+    {
+        uint32_t now = api->changes();
+        if (now != seen && (ticket = api->ask(mod, HF_EDITOR_READ, nullptr, 0)) != 0) seen = now;
+        return;
+    }
+    uint32_t bytes = 0;
+    int state = api->answer(ticket, nullptr, 0, &bytes);
+    if (state == HF_EDITOR_WAITING) return;
+    std::string preset(bytes, '\0');
+    if (state != HF_EDITOR_UNKNOWN) api->answer(ticket, &preset[0], bytes, &bytes);
+    ticket = 0;
+    if (state == HF_EDITOR_DONE) HF_API(mod)->log(mod, "the changes are %u bytes now", bytes);
+}
+```
 
 ### Reading values
 

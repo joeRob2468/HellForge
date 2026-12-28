@@ -10,8 +10,8 @@ Unreleased, and a release renames that section ([CONTRIBUTING.md](CONTRIBUTING.m
 
 On `dev`, since 0.5.0-beta.
 
-- The in-game editor has an API for mods (`hellforge_editor.h`): read the player's changes, merge or replace them with a
-  preset, and ask the player something over the open editor
+- The in-game editor has an API for mods (`hellforge_editor.h`), with the editor's look and sounds: read the player's
+  changes, try, merge or replace them with a preset, and ask the player something
   ([the editor's API](docs/modding/runtime.md#the-editors-api)).
 
 ## 0.5.0-beta (2026-11-18)

@@ -105,6 +105,7 @@ static void ResetRow(const Row* row)
     if (IsMount(row))
     {
         g_mounts.erase(MountKey(row));
+        g_choiceVersion++;
         SendMount(row);
         SaveSettings();
         g_pending.erase(row);
@@ -114,6 +115,7 @@ static void ResetRow(const Row* row)
     if (!row->choice.empty())
     {
         g_choice[ChoiceIndex(row)] = -1;
+        g_choiceVersion++;
         SendPassives();
         SaveSettings();
         g_pending.erase(row);
@@ -146,6 +148,7 @@ static void ApplyMount(const Row* row, double value)
 {
     if (!row->options.empty() && value == row->options[0].value) g_mounts.erase(MountKey(row));
     else g_mounts[MountKey(row)] = value;
+    g_choiceVersion++;
     SendMount(row);
     SaveSettings();
 }
@@ -176,6 +179,7 @@ static void ApplyRow(const Row* row, double value)
     if (!row->choice.empty())
     {
         g_choice[ChoiceIndex(row)] = value;
+        g_choiceVersion++;
         SendPassives();
         SaveSettings();
         return;

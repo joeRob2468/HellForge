@@ -28,9 +28,14 @@ static bool MakeRoom(HfMod* mod)
     return true;
 }
 
+constexpr uint32_t LINK_FLAGS = HF_EDITOR_TRY | HF_EDITOR_REPORT;
+static uint32_t KindOf(uint32_t what) { return what & ~LINK_FLAGS; }
+static bool Applies(uint32_t what) { return KindOf(what) == HF_EDITOR_MERGE || KindOf(what) == HF_EDITOR_REPLACE; }
+static bool RightAsk(uint32_t what) { return Applies(what) || what == HF_EDITOR_READ || what == HF_EDITOR_READ_STAGED; }
+
 static uint32_t LinkAsk(HfMod* mod, uint32_t what, const char* text, uint32_t bytes)
 {
-    if (what < HF_EDITOR_READ || what > HF_EDITOR_REPLACE || bytes > HF_EDITOR_TEXT_MAX || (bytes > 0 && text == nullptr)) return 0;
+    if (!RightAsk(what) || bytes > HF_EDITOR_TEXT_MAX || (bytes > 0 && text == nullptr)) return 0;
     std::string name = ModName(mod);
     AcquireSRWLockExclusive(&g_linkLock);
     uint32_t ticket = 0;
@@ -156,37 +161,83 @@ void DrawLinkBar()
     if (pressed != 0 && GetTickCount64() - bar.since >= BAR_ARMED_MS) PressBar(bar, pressed);
 }
 
-/* The preset applied over the saved changes, or instead of them. What the player has staged and not applied stays
- * staged, but for the fields the preset sets. */
-static int ApplyFor(const std::string& text, bool instead, std::string* answer)
+/* The keys with a reset staged, a slot list's once; one the preset set a slot of is not among them. */
+static int ResetCount(const StagedFields& came)
 {
-    if (Locked()) { *answer = "The editor is read-only: this lobby plays with its host's stats"; return HF_EDITOR_REFUSED; }
-    hfjson::Value root;
-    std::string error;
-    if (!hfjson::Parse(text, &root, &error)) { *answer = "The preset is not JSON: " + error; return HF_EDITOR_REFUSED; }
-    if (!BackupPreset()) { *answer = "A backup of your changes could not be saved, so nothing was applied"; return HF_EDITOR_REFUSED; }
-    std::map<const Row*, Pend> staged;
-    staged.swap(g_pending);
-    if (instead) StageResetAll();
-    std::set<const Row*> set;
-    *answer = StageFields(root, &set);
-    Apply();
-    for (auto& p : staged)
-    {
-        const std::vector<Row*>& same = g_catalog.Siblings(p.first);
-        if (std::none_of(same.begin(), same.end(), [&](const Row* s) { return set.count(s) != 0; }) && !set.count(p.first)) g_pending.insert(p);
-    }
-    g_markVersion++;
-    return HF_EDITOR_DONE;
+    std::set<std::string> keys;
+    for (auto& p : g_pending)
+        if (p.second.reset && !p.first->hd2r.empty() && !came.applied.count(p.first->hd2r[0])) keys.insert(p.first->hd2r[0]);
+    return (int)keys.size();
 }
 
-static int AnswerFor(const Asked& asked, std::string* answer)
+static std::string ReportText(const StagedFields& came, int reset)
 {
-    if (!g_catalogOk) { *answer = "The editor has no catalogue: " + g_catalogError; return HF_EDITOR_REFUSED; }
-    if (asked.what != HF_EDITOR_READ) return ApplyFor(asked.text, asked.what == HF_EDITOR_REPLACE, answer);
+    hfjson::Value root, left;
+    root.kind = hfjson::Value::Object;
+    left.kind = hfjson::Value::Array;
+    for (auto& l : came.left)
+    {
+        hfjson::Value one;
+        one.kind = hfjson::Value::Object;
+        one.members.emplace_back("key", hfjson::Value::MakeString(l.first));
+        one.members.emplace_back("why", hfjson::Value::MakeString(l.second));
+        left.items.push_back(one);
+    }
+    root.members.emplace_back("applied", hfjson::Value::MakeNumber((double)came.applied.size(), true));
+    root.members.emplace_back("reset", hfjson::Value::MakeNumber(reset, true));
+    root.members.emplace_back("left", left);
+    return hfjson::Write(root);
+}
+
+/* What the player had staged, staged again, but for the fields the preset set and resets with nothing left to reset. */
+static void StageAgain(const std::map<const Row*, Pend>& staged, const std::set<const Row*>& set)
+{
+    for (auto& p : staged)
+    {
+        double saved;
+        if (set.count(p.first) || (p.second.reset && !Saved(p.first, &saved))) continue;
+        const std::vector<Row*>& same = g_catalog.Siblings(p.first);
+        if (std::none_of(same.begin(), same.end(), [&](const Row* s) { return set.count(s) != 0; })) g_pending.insert(p);
+    }
+}
+
+struct Answered { int state; std::string text, log; }; /* log: the answer in words, whatever the mod asked for */
+static Answered Refused(const std::string& why) { return {HF_EDITOR_REFUSED, why, why}; }
+
+/* The preset applied over the saved changes, or instead of them, or only tried. A try stages into an empty g_pending as
+ * an apply does, so both say the same, and puts the player's back untouched. */
+static Answered ApplyFor(const std::string& text, uint32_t what)
+{
+    if (Locked()) return Refused("The editor is read-only: this lobby plays with its host's stats");
+    const bool tried = (what & HF_EDITOR_TRY) != 0, instead = KindOf(what) == HF_EDITOR_REPLACE;
+    hfjson::Value root;
+    std::string error;
+    if (!hfjson::Parse(text, &root, &error)) return Refused("The preset is not JSON: " + error);
+    if (!tried && !BackupPreset()) return Refused("A backup of your changes could not be saved, so nothing was applied");
+    std::map<const Row*, Pend> staged;
+    staged.swap(g_pending);
+    g_quiet = tried;
+    if (instead) StageResetAll();
+    StagedFields came = StageFields(root, !instead);
+    int reset = ResetCount(came);
+    if (tried) g_pending.swap(staged);
+    else
+    {
+        Apply();
+        StageAgain(staged, came.rows);
+    }
+    g_quiet = false;
+    g_markVersion++;
+    std::string said = came.said + (!instead && reset ? ", " + std::to_string(reset) + " back to default" : "");
+    return {HF_EDITOR_DONE, what & HF_EDITOR_REPORT ? ReportText(came, reset) : said, (tried ? "tried: " : "") + said};
+}
+
+static Answered AnswerFor(const Asked& asked)
+{
+    if (!g_catalogOk) return Refused("The editor has no catalogue: " + g_catalogError);
+    if (Applies(asked.what)) return ApplyFor(asked.text, asked.what);
     int written = 0;
-    *answer = PresetText("HellForge", &written);
-    return HF_EDITOR_DONE;
+    return {HF_EDITOR_DONE, PresetText("HellForge", &written, asked.what == HF_EDITOR_READ_STAGED), ""};
 }
 
 void LinkTick()
@@ -197,15 +248,34 @@ void LinkTick()
     if (waiting != g_asked.end()) next = *waiting;
     ReleaseSRWLockShared(&g_linkLock);
     if (next.ticket == 0) return;
-    std::string answer;
-    int state = AnswerFor(next, &answer);
-    if (next.what != HF_EDITOR_READ) g_host.api->log(g_host.mod, "editor: %s's preset: %s", next.mod.c_str(), answer.c_str());
+    Answered answer = AnswerFor(next);
+    if (Applies(next.what)) g_host.api->log(g_host.mod, "editor: %s's preset: %s", next.mod.c_str(), answer.log.c_str());
     AcquireSRWLockExclusive(&g_linkLock);
-    for (Asked& a : g_asked) if (a.ticket == next.ticket) { a.state = state; a.text.swap(answer); }
+    for (Asked& a : g_asked) if (a.ticket == next.ticket) { a.state = answer.state; a.text.swap(answer.text); }
     ReleaseSRWLockExclusive(&g_linkLock);
 }
 
-static const HfEditorApi g_editorApi = {sizeof(HfEditorApi), LinkAsk, LinkAnswer, LinkBar};
+/* Each of the two only goes up, so their sum moves with either. */
+static uint32_t LinkChanges(void) { return localstats::Version() + g_choiceVersion.load(); }
+
+static_assert(IM_COL32(1, 2, 3, 4) == 0x04030201, "HfEditorTheme's colours are 0xAABBGGRR");
+constexpr uint32_t THEME_FIRST = offsetof(HfEditorTheme, pending) + sizeof(uint32_t); /* the struct as first shipped */
+
+static int LinkTheme(HfEditorTheme* out)
+{
+    if (out == nullptr || out->size < THEME_FIRST) return 0;
+    const HfEditorTheme theme = {out->size, g_uiScale.load(), PANEL, PANEL_ALT, HEADER, LINE_STRONG, TEXT, DIM, FAINT, INVERSE, GOLD, HOVER, ERROR_, OK, PENDING};
+    memcpy(out, &theme, std::min((size_t)out->size, sizeof theme));
+    return 1;
+}
+
+static void LinkSound(uint32_t kind)
+{
+    static const sounds::Kind KINDS[] = {sounds::CLICK, sounds::BACK, sounds::APPLY, sounds::ERROR_}; /* HF_EDITOR_SOUND_... */
+    if (kind < sizeof KINDS / sizeof KINDS[0]) Sound(KINDS[kind]);
+}
+
+static const HfEditorApi g_editorApi = {sizeof(HfEditorApi), LinkAsk, LinkAnswer, LinkBar, LinkChanges, LinkTheme, LinkSound};
 } // namespace editorapp
 
 extern "C" HF_MOD_EXPORT const HfEditorApi* hf_editor_api(void) { return &editorapp::g_editorApi; }
