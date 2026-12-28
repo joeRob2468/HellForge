@@ -42,6 +42,13 @@ static std::string RowText(const char* key, int offset, const char* more = "]")
         "\"offset\":" + std::to_string(offset) + ",\"type\":\"f32\",\"min\":0,\"max\":1000,\"applies\":\"now\",\"link\":\"" + key + "\",\"hd2r\":[\"pw|gun|" + key + "\"" + more + "}";
 }
 
+/* A row no preset has a key for. */
+static std::string Keyless(const char* key, int offset)
+{
+    std::string row = RowText(key, offset), list = std::string("\"pw|gun|") + key + "\"";
+    return row.erase(row.find(list), list.size());
+}
+
 static std::string Preset(const char* fields) { return std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,\"name\":\"t\",\"fields\":[") + fields + "]}"; }
 
 static int Ask(uint32_t what, const std::string& text, std::string* answer)
@@ -240,7 +247,7 @@ static void TestThemeAndSound()
 static void TestWrongAsks()
 {
     bool refused = true;
-    const uint32_t WRONG[] = {0, 5, 9, HF_EDITOR_READ | HF_EDITOR_TRY, HF_EDITOR_READ_STAGED | HF_EDITOR_REPORT, HF_EDITOR_MERGE | 0x400u, HF_EDITOR_TRY, 0x80000002u};
+    const uint32_t WRONG[] = {0, 5, 9, HF_EDITOR_READ | HF_EDITOR_TRY, HF_EDITOR_READ_STAGED | HF_EDITOR_REPORT, HF_EDITOR_MERGE | 0x800u, HF_EDITOR_READ | HF_EDITOR_ONE_BACKUP, HF_EDITOR_TRY, 0x80000002u};
     for (uint32_t what : WRONG)
         refused = refused && g_editor->ask(nullptr, what, "{}", 2) == 0;
     Check(refused, "unknown bits, and a flag on a read, are refused at once");
@@ -291,6 +298,52 @@ static void TestQueue()
     Tick();
 }
 
+/* How the newest backup is called in the list, "" none. */
+static std::string NewestTitle()
+{
+    std::wstring newest;
+    std::string title;
+    for (const PresetFile& p : g_presets)
+        if (hfjson::Wide(p.file).compare(0, 8, L"Backup 2") == 0 && hfjson::Wide(p.file) > newest) { newest = hfjson::Wide(p.file); title = p.name; }
+    return title;
+}
+
+static std::string Titled(const char* title, const char* value)
+{
+    return std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,\"backup_name\":\"") + title + "\",\"fields\":[{\"key\":\"pw|gun|b\",\"value\":" + value + "}]}";
+}
+
+/* Names, and a mod that applies often. Backups are named by the second, so each new one waits for the next. */
+static void TestBackupNames(const std::wstring& folder)
+{
+    std::string answer;
+    Sleep(1100);
+    int before = Backups(folder);
+    Check(Ask(2, Titled("Before a long title that ends in an \xC3\xA9\xC3\xA9\xC3\xA9", "41"), &answer) == 1 && Backups(folder) == before + 1 &&
+        NewestTitle() == "Before a long title that ends in an \xC3\xA9\xC3\xA9", "a backup has the mod's name, cut between characters");
+    Sleep(1100);
+    Check(Ask(2 | HF_EDITOR_ONE_BACKUP, Titled("Often", "42"), &answer) == 1 && Backups(folder) == before + 2, "the first of many has a backup");
+    Sleep(1100);
+    Check(Ask(2 | HF_EDITOR_ONE_BACKUP, Titled("Often", "43"), &answer) == 1 && Saved("b") == 43 && Backups(folder) == before + 2, "the next ones do not");
+    Check(Ask(2, Titled("Often", "44"), &answer) == 1 && Backups(folder) == before + 3, "without the flag each has its own");
+    Sleep(1100);
+    Check(Ask(2, Titled("Same", "44"), &answer) == 1 && Ask(2, Titled("Same", "44"), &answer) == 1 && Backups(folder) == before + 4, "and nothing is kept twice");
+}
+
+/* A saved change without a preset key: the read names it, and a file does not hold it. */
+static void TestLeftOut()
+{
+    std::string answer;
+    Check(Ask(1, "", &answer) == 1 && answer.find("\"left_out\": []") != std::string::npos, "nothing is left out");
+    Stage(g_catalog.Entry("weapons", "Gun", "nokey"), 5);
+    Apply();
+    Check(Ask(1, "", &answer) == 1 && answer.find("Gun" + std::string(SEP) + "nokey") != std::string::npos, "a change a preset cannot hold is named");
+    int written;
+    Check(PresetText("x", &written).find("left_out") == std::string::npos, "but not in a file");
+    StageReset(g_catalog.Entry("weapons", "Gun", "nokey"));
+    Apply();
+}
+
 /* Old backups of the editor's go; what is the player's stays, whatever its name. */
 static void TestPruning(const std::wstring& folder)
 {
@@ -304,6 +357,7 @@ static void TestPruning(const std::wstring& folder)
     put(L"HellForge 2019-01-01 000000", "");
     Stage(g_catalog.Entry("weapons", "Gun", "c"), 5);
     std::string answer;
+    Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":35}"), &answer); /* the next one has something new to keep */
     Check(Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":36}"), &answer) == 1 && !there(L"Backup 2020-01-01 000010") && there(L"Backup 2020-01-01 000029"), "the oldest backups go, the newest stay");
     Check(Backups(folder, L"Backup 2") <= 12, "ten or so are left");
     Check(there(L"Backup 2019-01-01 000000") && there(L"Backup 2019-01-01 000000 mine") && there(L"HellForge 2019-01-01 000000"),
@@ -321,6 +375,7 @@ int main(int argc, char** argv)
         /* two keys on one value; a projectile and its own round's row; an armor perk, which the editor keeps itself */
         RowText("e", 16, ",\"pw|gun|e2\"]") + "," + RowText("swap", 20, "],\"pick\":\"projectile\",\"hd2rKind\":\"projectile\"") + "," +
         RowText("own", 24, "],\"fires\":\"swap\"") + "," +
+        Keyless("nokey", 32) + "," +
         RowText("perk", 28, "],\"choice\":\"armor\",\"hd2rKind\":\"passive\",\"options\":[{\"value\":-1,\"label\":\"Kit\"},{\"value\":5,\"label\":\"Five\"}]") +
         "]}]}]}]}");
     HfApi api{};
@@ -370,6 +425,8 @@ int main(int argc, char** argv)
     TestThemeAndSound();
     Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer); /* something to back up */
     TestQueue();
+    TestLeftOut();
+    TestBackupNames(wide);
     TestPruning(wide);
     TestBars();
     g_now.role = HF_SESSION_JOINER;

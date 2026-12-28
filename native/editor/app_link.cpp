@@ -28,7 +28,7 @@ static bool MakeRoom(HfMod* mod)
     return true;
 }
 
-constexpr uint32_t LINK_FLAGS = HF_EDITOR_TRY | HF_EDITOR_REPORT;
+constexpr uint32_t LINK_FLAGS = HF_EDITOR_TRY | HF_EDITOR_REPORT | HF_EDITOR_ONE_BACKUP;
 static uint32_t KindOf(uint32_t what) { return what & ~LINK_FLAGS; }
 static bool Applies(uint32_t what) { return KindOf(what) == HF_EDITOR_MERGE || KindOf(what) == HF_EDITOR_REPLACE; }
 static bool RightAsk(uint32_t what) { return Applies(what) || what == HF_EDITOR_READ || what == HF_EDITOR_READ_STAGED; }
@@ -213,7 +213,7 @@ static Answered ApplyFor(const std::string& text, uint32_t what)
     hfjson::Value root;
     std::string error;
     if (!hfjson::Parse(text, &root, &error)) return Refused("The preset is not JSON: " + error);
-    if (!tried && !BackupPreset()) return Refused("A backup of your changes could not be saved, so nothing was applied");
+    if (!tried && !BackupPreset(root.GetString("backup_name"), (what & HF_EDITOR_ONE_BACKUP) != 0)) return Refused("A backup of your changes could not be saved, so nothing was applied");
     std::map<const Row*, Pend> staged;
     staged.swap(g_pending);
     g_quiet = tried;
@@ -237,7 +237,7 @@ static Answered AnswerFor(const Asked& asked)
     if (!g_catalogOk) return Refused("The editor has no catalogue: " + g_catalogError);
     if (Applies(asked.what)) return ApplyFor(asked.text, asked.what);
     int written = 0;
-    return {HF_EDITOR_DONE, PresetText("HellForge", &written, asked.what == HF_EDITOR_READ_STAGED), ""};
+    return {HF_EDITOR_DONE, PresetText("HellForge", &written, asked.what == HF_EDITOR_READ_STAGED ? PRESET_STAGED : PRESET_LEFT_OUT), ""};
 }
 
 void LinkTick()
