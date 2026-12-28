@@ -122,6 +122,20 @@ static void TestBars()
     Closed();
 }
 
+/* A mod that asks and never fetches fills its own room, not another's. */
+static void TestQueue()
+{
+    HfMod* busy = (HfMod*)&g_failures;
+    uint32_t mine = g_editor->ask(nullptr, 1, "", 0), first = g_editor->ask(busy, 1, "", 0), bytes = 0;
+    for (int i = 0; i < 7; i++) g_editor->ask(busy, 1, "", 0);
+    Check(first != 0 && g_editor->ask(busy, 1, "", 0) == 0, "a mod's ninth waiting request is refused");
+    Check(g_editor->answer(mine, nullptr, 0, &bytes) == HF_EDITOR_WAITING, "another mod's still waits");
+    for (int i = 0; i < 9; i++) Tick();
+    Check(g_editor->answer(mine, nullptr, 0, &bytes) == HF_EDITOR_DONE && g_editor->ask(busy, 1, "", 0) != 0, "answered: there is room again");
+    Check(g_editor->answer(first, nullptr, 0, &bytes) == HF_EDITOR_UNKNOWN && g_editor->answer(mine, nullptr, 0, &bytes) == HF_EDITOR_DONE, "its own oldest answer made it");
+    Tick();
+}
+
 /* Old backups of the editor's go; what is the player's stays, whatever its name. */
 static void TestPruning(const std::wstring& folder)
 {
@@ -187,6 +201,7 @@ int main(int argc, char** argv)
 
     Check(Ask(2, "{nonsense", &answer) == 2 && !answer.empty() && Saved("b") == 35, "a broken preset is refused, with why");
     Check(g_editor->ask(nullptr, 9, "", 0) == 0 && g_editor->ask(nullptr, 2, nullptr, 5) == 0, "a wrong ask is refused at once");
+    TestQueue();
     TestPruning(wide);
     TestBars();
     g_now.role = HF_SESSION_JOINER;

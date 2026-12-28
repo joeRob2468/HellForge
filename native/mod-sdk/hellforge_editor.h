@@ -36,8 +36,8 @@ typedef struct HfEditorBar
 typedef struct HfEditorApi
 {
     uint32_t size;    /* sizeof(HfEditorApi) of the editor: check it before calling what a later one added */
-    /* Queues a request, from any thread: its ticket, or 0 refused at once. The editor answers one a frame, open or
-     * closed. MERGE and REPLACE first keep the player's changes as Backup presets. */
+    /* Queues a request, from any thread: its ticket, or 0 refused at once (a wrong one, or 8 of the mod's still wait).
+     * The editor answers one a frame, open or closed. MERGE and REPLACE first keep the player's changes as Backup presets. */
     uint32_t (*ask)(HfMod* mod, uint32_t what, const char* text, uint32_t bytes);
     /* A request's HF_EDITOR_... state; once it is answered, *bytes is the answer's length. An answer that fits capacity
      * is copied to text and forgotten, so call with text NULL for the length first. */

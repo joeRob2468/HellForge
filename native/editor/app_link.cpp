@@ -7,9 +7,10 @@
 
 namespace editorapp
 {
-constexpr size_t LINK_ASKED = 16, LINK_BARS = 8;
+constexpr int LINK_ASKED = 8; /* of each mod, so one that asks a lot takes no other mod's room */
+constexpr size_t LINK_BARS = 8;
 
-struct Asked { uint32_t ticket, what; int state; std::string mod, text; };
+struct Asked { uint32_t ticket, what; int state; HfMod* from; std::string mod, text; };
 /* Asked from any thread, answered by Tick: only the queue is shared, so an asker never waits for a frame. */
 static SRWLOCK g_linkLock = SRWLOCK_INIT;
 static std::deque<Asked> g_asked;
@@ -17,15 +18,28 @@ static uint32_t g_ticket;
 
 static std::string ModName(HfMod* mod) { return mod != nullptr ? g_host.api->mod_id(mod) : "a mod"; }
 
+/* Room for one more of the mod's, g_linkLock held: its oldest answer nobody fetched goes. False when all still wait. */
+static bool MakeRoom(HfMod* mod)
+{
+    if (std::count_if(g_asked.begin(), g_asked.end(), [&](const Asked& a) { return a.from == mod; }) < LINK_ASKED) return true;
+    auto old = std::find_if(g_asked.begin(), g_asked.end(), [&](const Asked& a) { return a.from == mod && a.state != HF_EDITOR_WAITING; });
+    if (old == g_asked.end()) return false;
+    g_asked.erase(old);
+    return true;
+}
+
 static uint32_t LinkAsk(HfMod* mod, uint32_t what, const char* text, uint32_t bytes)
 {
     if (what < HF_EDITOR_READ || what > HF_EDITOR_REPLACE || bytes > HF_EDITOR_TEXT_MAX || (bytes > 0 && text == nullptr)) return 0;
     std::string name = ModName(mod);
     AcquireSRWLockExclusive(&g_linkLock);
-    if (g_asked.size() >= LINK_ASKED) g_asked.pop_front(); /* an answer nobody fetched */
-    if (++g_ticket == 0) g_ticket = 1;
-    uint32_t ticket = g_ticket;
-    g_asked.push_back({ticket, what, HF_EDITOR_WAITING, name, std::string(text != nullptr ? text : "", bytes)});
+    uint32_t ticket = 0;
+    if (MakeRoom(mod))
+    {
+        if (++g_ticket == 0) g_ticket = 1;
+        ticket = g_ticket;
+        g_asked.push_back({ticket, what, HF_EDITOR_WAITING, mod, name, std::string(text != nullptr ? text : "", bytes)});
+    }
     ReleaseSRWLockExclusive(&g_linkLock);
     return ticket;
 }
@@ -177,7 +191,7 @@ static int AnswerFor(const Asked& asked, std::string* answer)
 
 void LinkTick()
 {
-    Asked next{0, 0, HF_EDITOR_WAITING, "", ""};
+    Asked next{0, 0, HF_EDITOR_WAITING, nullptr, "", ""};
     AcquireSRWLockShared(&g_linkLock);
     auto waiting = std::find_if(g_asked.begin(), g_asked.end(), [](const Asked& a) { return a.state == HF_EDITOR_WAITING; });
     if (waiting != g_asked.end()) next = *waiting;
