@@ -319,6 +319,8 @@ extern int g_preset;
 std::string Narrow(const std::wstring& text);
 void ScanPresets();
 void ImportPreset(const PresetFile& p);
+/* The key a preset has the row's value under. */
+std::string PresetKey(const Row* row);
 /* What came of a preset staged for another mod: in words, by key (each in applied or left, with why), and the rows set. */
 struct StagedFields { std::string said; std::set<std::string> applied; std::map<std::string, std::string> left; std::set<const Row*> rows; };
 /* Stages a parsed preset's fields and, with resets, the resets it lists under "reset". */

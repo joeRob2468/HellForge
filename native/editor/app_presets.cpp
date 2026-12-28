@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <algorithm>
+#include <unordered_map>
 #include "app_internal.h"
 
 namespace editorapp
@@ -171,6 +172,22 @@ static bool PresetProjectile(const hfjson::Value& v, double* out, std::string* w
     *out = o->second; return true;
 }
 
+/* A field HD2R Editor has no key for goes into a preset under HellForge's own, "hf|category|target|key": HD2R Editor skips
+ * it, HellForge reads it back. */
+static const char OWN_KEY[] = "hf|";
+
+std::string PresetKey(const Row* row)
+{
+    return !row->hd2r.empty() ? row->hd2r[0] : OWN_KEY + row->category + "|" + row->target + "|" + row->key;
+}
+
+/* An own key's value is a plain number, so one that names something has to name a thing this game has. */
+static bool OwnValueKnown(const Row* row, double v)
+{
+    if (!row->choice.empty()) return row->OptionOf(v) != nullptr;
+    return row->pick.empty() || v == 0 || g_catalog.Reference(row->pick, v) != nullptr;
+}
+
 /* A preset's stored value as the row's number (Local Stats's and the picker's), or false with *why. */
 static bool PresetValue(const Row* row, const std::string& key, const hfjson::Value& v, double* out, std::string* why)
 {
@@ -186,6 +203,7 @@ static bool PresetValue(const Row* row, const std::string& key, const hfjson::Va
         *out = 4294967295.0; return true;
     }
     if (v.kind != hfjson::Value::Number) { *why = "not a number"; return false; }
+    if (row->hd2r.empty() && !OwnValueKnown(row, v.AsNumber())) { *why = "not one this game has"; return false; }
     return Valid(row, v.AsNumber(), out, why);
 }
 
@@ -219,6 +237,7 @@ struct ImportCount
     std::string firstWhy;
     std::set<const Row*> done;
     std::set<std::string> applied;
+    std::unordered_map<std::string, const Row*> own; /* the rows with a key of HellForge's own */
     std::map<std::string, std::string> left; /* why; a slot list's key may be in applied too, for its other slots */
 };
 
@@ -251,9 +270,25 @@ static void ImportRow(const Row* row, const std::string& key, const hfjson::Valu
     counted = true;
 }
 
+static bool SwapsRound(const Row* row)
+{
+    return row->fires.empty() && (row->hd2rKind == "projectile" || (row->hd2r.empty() && row->pick == "projectile"));
+}
+
+/* The value of a key of HellForge's own onto its one row, in its pass; false when the key is none. */
+static bool ImportOwnKey(const std::string& key, const hfjson::Value& stored, int pass, ImportCount& count)
+{
+    auto own = count.own.find(key);
+    if (own == count.own.end()) return false;
+    bool counted = false;
+    if (SwapsRound(own->second) == (pass == 0)) ImportRow(own->second, key, stored, pass, count, counted);
+    return true;
+}
+
 /* A preset key's value onto its rows, those of this pass (0 the projectile swaps, 1 the rest). */
 static void ImportKey(const std::string& key, const hfjson::Value& stored, int pass, ImportCount& count)
 {
+    if (ImportOwnKey(key, stored, pass, count)) return;
     auto range = g_catalog.byHd2r.equal_range(key);
     if (range.first == range.second)
     {
@@ -267,7 +302,7 @@ static void ImportKey(const std::string& key, const hfjson::Value& stored, int p
     {
         const Row* row = it->second;
         if (!row->hd2rAs.count(key)) { if (plain) continue; plain = true; }
-        if ((row->hd2rKind == "projectile" && row->fires.empty()) != (pass == 0) || count.done.count(row)) continue;
+        if (SwapsRound(row) != (pass == 0) || count.done.count(row)) continue;
         ImportRow(row, key, stored, pass, count, counted);
     }
 }
@@ -278,7 +313,7 @@ static std::string SkippedFamilies(const std::map<std::string, int>& skipped, in
     static const std::map<std::string, std::string> names = {{"en", "enemies"}, {"ve", "vehicles"}, {"mi", "missions"}, {"mo", "missions"},
         {"mt", "missions"}, {"hd", "Helldiver"}, {"pw", "weapons"}, {"sp", "support weapons"}, {"st", "stratagems"}, {"th", "throwables"},
         {"sb", "backpacks"}, {"bo", "boosters"}, {"ex", "explosions"}, {"me", "melee"}, {"rs", "resupply"}, {"ap", "armor perks"},
-        {"se", "status effects"}, {"ar", "armor"}, {"ed", "spawning"}, {"dm", "destruction"}, {"eo", "spawning"}};
+        {"se", "status effects"}, {"ar", "armor"}, {"ed", "spawning"}, {"dm", "destruction"}, {"eo", "spawning"}, {"hf", "HellForge fields"}};
     std::string families;
     *skip = 0;
     for (auto& s : skipped)
@@ -293,6 +328,7 @@ static std::string SkippedFamilies(const std::map<std::string, int>& skipped, in
 /* Every field staged; what came of it, in words. */
 static std::string StageAll(const std::map<std::string, const hfjson::Value*>& byKey, ImportCount& count)
 {
+    for (const Row& row : g_catalog.rows) if (row.hd2r.empty()) count.own.emplace(PresetKey(&row), &row);
     for (int pass = 0; pass < 2; pass++) /* the projectile swaps first: they decide which round's rows apply */
         for (auto& e : byKey) ImportKey(e.first, *e.second, pass, count);
     int skip;
@@ -344,7 +380,7 @@ static void StageResets(const std::set<std::string>& keys, const std::set<const 
     if (keys.empty()) return;
     for (const Row* row : SavedRows())
     {
-        if (row->hd2r.empty() || !keys.count(row->hd2r[0]) || set.count(row)) continue;
+        if (!keys.count(PresetKey(row)) || set.count(row)) continue;
         const std::vector<Row*>& same = g_catalog.Siblings(row);
         if (std::none_of(same.begin(), same.end(), [&](const Row* s) { return set.count(s) != 0; })) StageReset(row);
     }
@@ -480,7 +516,8 @@ static void CollectFields(std::map<std::string, std::pair<const Row*, double>>& 
     for (const Row* row : SavedRows())
     {
         double v;
-        if (row->hd2r.empty() || !Saved(row, &v)) continue;
+        if (!Saved(row, &v)) continue;
+        if (row->hd2r.empty()) { fields.emplace(PresetKey(row), std::make_pair(row, v)); continue; }
         auto as = row->hd2rAs.find(row->hd2r[0]);
         if (as == row->hd2rAs.end()) { fields.emplace(row->hd2r[0], std::make_pair(row, v)); continue; }
         if (structured.count(row->hd2r[0])) continue;
@@ -512,12 +549,12 @@ static hfjson::Value FieldList(const std::map<std::string, std::pair<const Row*,
     return list;
 }
 
-/* The saved changes that none of the preset's fields holds: they have no key in it, or no value it can write. */
+/* The saved changes that none of the preset's fields holds: no value it can write. */
 static hfjson::Value LeftOut(const hfjson::Value& fields)
 {
     std::set<std::string> keys, labels;
     for (const hfjson::Value& f : fields.items) keys.insert(f.GetString("key"));
-    auto held = [&](const Row* row) { return !row->hd2r.empty() && keys.count(row->hd2r[0]) != 0; };
+    auto held = [&](const Row* row) { return keys.count(PresetKey(row)) != 0; };
     for (const Row* row : SavedRows())
     {
         const std::vector<Row*>& same = g_catalog.Siblings(row);

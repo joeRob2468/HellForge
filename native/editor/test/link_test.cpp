@@ -42,10 +42,10 @@ static std::string RowText(const char* key, int offset, const char* more = "]")
         "\"offset\":" + std::to_string(offset) + ",\"type\":\"f32\",\"min\":0,\"max\":1000,\"applies\":\"now\",\"link\":\"" + key + "\",\"hd2r\":[\"pw|gun|" + key + "\"" + more + "}";
 }
 
-/* A row no preset has a key for. */
-static std::string Keyless(const char* key, int offset)
+/* A row HD2R Editor has no key for. */
+static std::string Keyless(const char* key, int offset, const char* more = "]")
 {
-    std::string row = RowText(key, offset), list = std::string("\"pw|gun|") + key + "\"";
+    std::string row = RowText(key, offset, more), list = std::string("\"pw|gun|") + key + "\"";
     return row.erase(row.find(list), list.size());
 }
 
@@ -181,17 +181,40 @@ static void TestQueue()
     Tick();
 }
 
-/* A saved change without a preset key: the read names it, and a file does not hold it. */
+/* A field HD2R Editor has no key for has HellForge's own. */
+static void TestOwnKeys()
+{
+    Clean();
+    std::string answer;
+    Stage(g_catalog.Entry("weapons", "Gun", "nokey"), 5);
+    Apply();
+    Check(Ask(HF_EDITOR_READ, "", &answer) == 1 && answer.find("\"hf|weapons|Gun|nokey\"") != std::string::npos && answer.find("\"left_out\": []") != std::string::npos, "it is read under its own key");
+    int written;
+    Check(PresetText("x", &written).find("hf|weapons|Gun|nokey") != std::string::npos && written == 1, "and exported to a file");
+    Report r = AskReport(HF_EDITOR_MERGE, Preset("{\"key\":\"hf|weapons|Gun|nokey\",\"value\":6},{\"key\":\"hf|weapons|Gun|gone\",\"value\":1}"));
+    Check(r.applied == 1 && r.left == 1 && Saved("nokey") == 6 && r.why["hf|weapons|Gun|gone"] == "no HellForge row yet", "a merge sets it; one this editor lacks is told");
+    r = AskReport(HF_EDITOR_MERGE, Resets("", "\"hf|weapons|Gun|nokey\""));
+    Check(r.reset == 1 && Saved("nokey") == -1, "a reset takes it back");
+    r = AskReport(HF_EDITOR_MERGE, Preset("{\"key\":\"hf|weapons|Gun|around\",\"value\":4},{\"key\":\"hf|weapons|Gun|zswap\",\"value\":77}"));
+    Check(r.applied == 1 && Saved("zswap") == 77 && Saved("around") == -1 && r.why["hf|weapons|Gun|around"].find("own round") != std::string::npos, "a swap comes before its own round's fields");
+    r = AskReport(HF_EDITOR_MERGE, Preset("{\"key\":\"hf|weapons|Gun|zswap\",\"value\":78}"));
+    Check(r.applied == 0 && Saved("zswap") == 77 && r.why["hf|weapons|Gun|zswap"] == "not one this game has", "a projectile this game lacks is refused");
+    r = AskReport(HF_EDITOR_REPLACE, Preset("{\"key\":\"pw|gun|a\",\"value\":20}"));
+    Check(r.applied == 1 && r.reset == 1 && Saved("zswap") == -1, "a replace resets it");
+    Clean();
+}
+
+/* A saved value HD2R Editor has no name for: the read names it, and a file does not hold it. */
 static void TestLeftOut()
 {
     std::string answer;
     Check(Ask(1, "", &answer) == 1 && answer.find("\"left_out\": []") != std::string::npos, "nothing is left out");
-    Stage(g_catalog.Entry("weapons", "Gun", "nokey"), 5);
+    Stage(g_catalog.Entry("weapons", "Gun", "swap"), 5);
     Apply();
-    Check(Ask(1, "", &answer) == 1 && answer.find("Gun" + std::string(SEP) + "nokey") != std::string::npos, "a change a preset cannot hold is named");
+    Check(Ask(1, "", &answer) == 1 && answer.find("Gun" + std::string(SEP) + "swap") != std::string::npos, "a change a preset cannot hold is named");
     int written;
     Check(PresetText("x", &written).find("left_out") == std::string::npos, "but not in a file");
-    StageReset(g_catalog.Entry("weapons", "Gun", "nokey"));
+    StageReset(g_catalog.Entry("weapons", "Gun", "swap"));
     Apply();
 }
 
@@ -199,13 +222,13 @@ int main(int argc, char** argv)
 {
     std::string folder = argc > 1 ? argv[1] : ".", answer, error;
     std::wstring wide = hfjson::Wide(folder);
-    hfjson::WriteAtomically(wide + L"\\editor-catalog.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"categories\":[{\"id\":\"weapons\",\"label\":\"Weapons\"}],\"files\":[\"w.json\"],\"hd2r\":{\"outputs\":{\"donor\":77}}}");
+    hfjson::WriteAtomically(wide + L"\\editor-catalog.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"categories\":[{\"id\":\"weapons\",\"label\":\"Weapons\"}],\"files\":[\"w.json\"],\"references\":{\"projectile\":[{\"value\":77,\"label\":\"Donor\"}]},\"hd2r\":{\"outputs\":{\"donor\":77}}}");
     hfjson::WriteAtomically(wide + L"\\w.json", "{\"format\":2,\"build\":\"1\",\"schema\":\"s\",\"objects\":[{\"id\":\"gun\",\"name\":\"Gun\",\"category\":\"weapons\",\"page\":[{\"title\":\"T\",\"key\":\"t\","
         "\"subs\":[{\"title\":\"S\",\"key\":\"s\",\"rows\":[" + RowText("a", 0) + "," + RowText("b", 4) + "," + RowText("c", 8) + "," + RowText("d", 12) + "," +
         /* two keys on one value; a projectile and its own round's row; an armor perk, which the editor keeps itself */
         RowText("e", 16, ",\"pw|gun|e2\"]") + "," + RowText("swap", 20, "],\"pick\":\"projectile\",\"hd2rKind\":\"projectile\"") + "," +
         RowText("own", 24, "],\"fires\":\"swap\"") + "," +
-        Keyless("nokey", 32) + "," +
+        Keyless("nokey", 32) + "," + Keyless("zswap", 36, "],\"pick\":\"projectile\"") + "," + Keyless("around", 40, "],\"fires\":\"zswap\"") + "," +
         RowText("perk", 28, "],\"choice\":\"armor\",\"hd2rKind\":\"passive\",\"options\":[{\"value\":-1,\"label\":\"Kit\"},{\"value\":5,\"label\":\"Five\"}]") +
         "]}]}]}]}");
     HfApi api{};
@@ -249,6 +272,7 @@ int main(int argc, char** argv)
     TestOlderEditor();
     Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer);
     TestQueue();
+    TestOwnKeys();
     TestLeftOut();
     g_now.role = HF_SESSION_JOINER;
     g_now.version++;

@@ -70,7 +70,7 @@ static int ResetCount(const StagedFields& came)
 {
     std::set<std::string> keys;
     for (auto& p : g_pending)
-        if (p.second.reset && !p.first->hd2r.empty() && !came.applied.count(p.first->hd2r[0])) keys.insert(p.first->hd2r[0]);
+        if (p.second.reset && !came.applied.count(PresetKey(p.first))) keys.insert(PresetKey(p.first));
     return (int)keys.size();
 }
 

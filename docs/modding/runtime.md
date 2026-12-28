@@ -319,7 +319,7 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 
 - Presets go through the editor's own IMPORT and APPLY, so values are checked and saved the same way.
 - The editor keeps no copy of what a merge or a replace overwrites. Read the changes first, so that you can put them back.
-- A few changes have no key a preset can hold. `HF_EDITOR_READ` names them under `"left_out"`. A replace resets them and
+- A few changes have a value no preset can hold. `HF_EDITOR_READ` names them under `"left_out"`. A replace resets them and
   you cannot put them back, so tell the player first.
 - With `HF_EDITOR_REPORT` the answer is JSON, with the reason for each key left out.
 - A preset to merge can list keys under `"reset"`: their saved changes go back to default in the same apply.

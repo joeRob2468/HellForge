@@ -12,6 +12,8 @@ On `dev`, since 0.5.0-beta.
 
 - The in-game editor has an API for mods (`hellforge_editor.h`): read the player's changes, and merge or replace them
   with a preset ([the editor's API](docs/modding/runtime.md#the-editors-api)).
+- The editor's presets keep the fields HD2R Editor has no key for, such as some weapons' projectiles and the enemy
+  families. HD2R Editor skips them.
 
 ## 0.5.0-beta (2026-11-18)
 
