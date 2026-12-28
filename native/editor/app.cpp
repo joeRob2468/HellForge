@@ -65,11 +65,9 @@ LiveFrameReads& LiveFrame()
 Drag g_drag;
 unsigned g_markVersion = 1;
 std::atomic<unsigned> g_choiceVersion;
-bool g_quiet;
 
 void Toast(const std::string& text, ImU32 colour)
 {
-    if (g_quiet) return;
     g_toast.on = true; g_toast.text = text; g_toast.colour = colour; g_toast.time = g_time;
     if (colour == ERROR_) Sound(sounds::ERROR_);
 }

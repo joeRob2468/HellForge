@@ -169,7 +169,6 @@ struct Drag { std::string key; float trackY = 0, trackH = 0, thumb = 0; int coun
 extern Drag g_drag;
 extern unsigned g_markVersion;
 extern std::atomic<unsigned> g_choiceVersion; /* moves with the saved changes Local Stats does not hold: g_choice, g_mounts */
-extern bool g_quiet; /* a preset is staged only to say what would come of it: no toast */
 
 inline void Sound(sounds::Kind kind) { sounds::Request(kind); }
 void Toast(const std::string& text, ImU32 colour);
@@ -330,8 +329,8 @@ enum PresetFlag { PRESET_STAGED = 1, PRESET_BACKUP = 2, PRESET_LEFT_OUT = 4 };
 /* The changes as a preset's text; *written how many fields it has. */
 std::string PresetText(const std::string& name, int* written, int flags = 0);
 /* The saved changes kept as a "Backup" preset, the staged ones as "Backup staged", the newest 10 of each; false when
- * one could not be. title: what the list calls it, "" its date. one: no other saved one after one of the same title. */
-bool BackupPreset(const std::string& title, bool one);
+ * one could not be. title: what the list calls it, "" its date. */
+bool BackupPreset(const std::string& title);
 /* What other mods asked of the editor, one thing a frame (app_link.cpp). */
 void LinkTick();
 /* Another mod's request over the window, with its buttons. */

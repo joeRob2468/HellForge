@@ -28,10 +28,9 @@ static bool MakeRoom(HfMod* mod)
     return true;
 }
 
-constexpr uint32_t LINK_FLAGS = HF_EDITOR_TRY | HF_EDITOR_REPORT | HF_EDITOR_ONE_BACKUP;
-static uint32_t KindOf(uint32_t what) { return what & ~LINK_FLAGS; }
+static uint32_t KindOf(uint32_t what) { return what & ~(uint32_t)HF_EDITOR_REPORT; }
 static bool Applies(uint32_t what) { return KindOf(what) == HF_EDITOR_MERGE || KindOf(what) == HF_EDITOR_REPLACE; }
-static bool RightAsk(uint32_t what) { return Applies(what) || what == HF_EDITOR_READ || what == HF_EDITOR_READ_STAGED; }
+static bool RightAsk(uint32_t what) { return Applies(what) || what == HF_EDITOR_READ; }
 
 static uint32_t LinkAsk(HfMod* mod, uint32_t what, const char* text, uint32_t bytes)
 {
@@ -204,32 +203,25 @@ static void StageAgain(const std::map<const Row*, Pend>& staged, const std::set<
 struct Answered { int state; std::string text, log; }; /* log: the answer in words, whatever the mod asked for */
 static Answered Refused(const std::string& why) { return {HF_EDITOR_REFUSED, why, why}; }
 
-/* The preset applied over the saved changes, or instead of them, or only tried. A try stages into an empty g_pending as
- * an apply does, so both say the same, and puts the player's back untouched. */
+/* The preset applied over the saved changes, or instead of them. */
 static Answered ApplyFor(const std::string& text, uint32_t what)
 {
     if (Locked()) return Refused("The editor is read-only: this lobby plays with its host's stats");
-    const bool tried = (what & HF_EDITOR_TRY) != 0, instead = KindOf(what) == HF_EDITOR_REPLACE;
+    const bool instead = KindOf(what) == HF_EDITOR_REPLACE;
     hfjson::Value root;
     std::string error;
     if (!hfjson::Parse(text, &root, &error)) return Refused("The preset is not JSON: " + error);
-    if (!tried && !BackupPreset(root.GetString("backup_name"), (what & HF_EDITOR_ONE_BACKUP) != 0)) return Refused("A backup of your changes could not be saved, so nothing was applied");
+    if (!BackupPreset(root.GetString("backup_name"))) return Refused("A backup of your changes could not be saved, so nothing was applied");
     std::map<const Row*, Pend> staged;
     staged.swap(g_pending);
-    g_quiet = tried;
     if (instead) StageResetAll();
     StagedFields came = StageFields(root, !instead);
     int reset = ResetCount(came);
-    if (tried) g_pending.swap(staged);
-    else
-    {
-        Apply();
-        StageAgain(staged, came.rows);
-    }
-    g_quiet = false;
+    Apply();
+    StageAgain(staged, came.rows);
     g_markVersion++;
     std::string said = came.said + (!instead && reset ? ", " + std::to_string(reset) + " back to default" : "");
-    return {HF_EDITOR_DONE, what & HF_EDITOR_REPORT ? ReportText(came, reset) : said, (tried ? "tried: " : "") + said};
+    return {HF_EDITOR_DONE, what & HF_EDITOR_REPORT ? ReportText(came, reset) : said, said};
 }
 
 static Answered AnswerFor(const Asked& asked)
@@ -237,7 +229,7 @@ static Answered AnswerFor(const Asked& asked)
     if (!g_catalogOk) return Refused("The editor has no catalogue: " + g_catalogError);
     if (Applies(asked.what)) return ApplyFor(asked.text, asked.what);
     int written = 0;
-    return {HF_EDITOR_DONE, PresetText("HellForge", &written, asked.what == HF_EDITOR_READ_STAGED ? PRESET_STAGED : PRESET_LEFT_OUT), ""};
+    return {HF_EDITOR_DONE, PresetText("HellForge", &written, PRESET_LEFT_OUT), ""};
 }
 
 void LinkTick()

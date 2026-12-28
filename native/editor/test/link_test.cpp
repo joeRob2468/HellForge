@@ -129,30 +129,6 @@ static void Clean()
     Discard();
 }
 
-static void TestTry(const std::wstring& folder)
-{
-    Clean();
-    std::string answer, before, staged;
-    Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":20},{\"key\":\"pw|gun|b\",\"value\":30}"), &answer);
-    const Row* own = g_catalog.Entry("weapons", "Gun", "own");
-    Stage(own, 44);
-    StageReset(g_catalog.Entry("weapons", "Gun", "b"));
-    Sleep(1100); /* a backup's name is its second: another one would show */
-    int backups = Backups(folder), stagedBackups = Backups(folder, L"Backup staged "), saves = g_saves;
-    uint32_t changes = g_editor->changes();
-    auto game = g_game;
-    g_toast.text = "the player's";
-    std::string preset = Resets((std::string(DONOR) + ",{\"key\":\"pw|gun|b\",\"value\":31}").c_str(), "\"pw|gun|a\"");
-    std::string tried, done;
-    Check(Ask(HF_EDITOR_MERGE | HF_EDITOR_TRY, preset, &tried) == HF_EDITOR_DONE && tried == "2 fields, 1 back to default", "a try says what would come of it");
-    Report replaced = AskReport(HF_EDITOR_REPLACE | HF_EDITOR_TRY, Preset("{\"key\":\"pw|gun|c\",\"value\":9}"));
-    Check(replaced.applied == 1 && replaced.reset == 2, "and of a replace: the others back to default");
-    Check(Saved("a") == 20 && Saved("b") == 30 && Saved("swap") == -1 && g_game == game && g_saves == saves && g_editor->changes() == changes, "nothing is applied or saved");
-    Check(g_pending.size() == 2 && g_pending[own].value == 44 && !g_pending[own].reset && g_pending[g_catalog.Entry("weapons", "Gun", "b")].reset, "what is staged is as it was");
-    Check(Backups(folder) == backups && Backups(folder, L"Backup staged ") == stagedBackups && g_toast.text == "the player's", "no backup, and no toast");
-    Check(Ask(HF_EDITOR_MERGE, preset, &done) == HF_EDITOR_DONE && done == tried, "the merge itself says the same");
-}
-
 static void TestReport()
 {
     Clean();
@@ -186,18 +162,6 @@ static void TestResets(const std::wstring& folder)
     Check(r.applied == 1 && r.reset == 1 && r.left == 0 && Saved("own") == 9 && Saved("swap") == -1, "the swap's reset frees its own round's fields");
     r = AskReport(HF_EDITOR_REPLACE, Resets("{\"key\":\"pw|gun|own\",\"value\":9}", "\"pw|gun|own\""));
     Check(r.applied == 1 && r.reset == 1 && Saved("own") == 9, "a replace ignores the list");
-}
-
-static void TestStagedRead()
-{
-    Clean();
-    std::string answer;
-    Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":20}"), &answer);
-    Stage(g_catalog.Entry("weapons", "Gun", "c"), 66);
-    StageReset(g_catalog.Entry("weapons", "Gun", "a"));
-    Check(Ask(HF_EDITOR_READ_STAGED, "", &answer) == HF_EDITOR_DONE && answer.find("pw|gun|c") != std::string::npos && answer.find("66") != std::string::npos &&
-        answer.find("pw|gun|a") == std::string::npos, "the staged values are read, not the saved ones");
-    Check(g_pending.size() == 2, "and stay staged");
 }
 
 static void TestChanges()
@@ -247,7 +211,7 @@ static void TestThemeAndSound()
 static void TestWrongAsks()
 {
     bool refused = true;
-    const uint32_t WRONG[] = {0, 5, 9, HF_EDITOR_READ | HF_EDITOR_TRY, HF_EDITOR_READ_STAGED | HF_EDITOR_REPORT, HF_EDITOR_MERGE | 0x800u, HF_EDITOR_READ | HF_EDITOR_ONE_BACKUP, HF_EDITOR_TRY, 0x80000002u};
+    const uint32_t WRONG[] = {0, 4, 9, HF_EDITOR_READ | HF_EDITOR_REPORT, HF_EDITOR_MERGE | 0x100u, HF_EDITOR_MERGE | 0x400u, HF_EDITOR_REPORT, 0x80000002u};
     for (uint32_t what : WRONG)
         refused = refused && g_editor->ask(nullptr, what, "{}", 2) == 0;
     Check(refused, "unknown bits, and a flag on a read, are refused at once");
@@ -322,10 +286,9 @@ static void TestBackupNames(const std::wstring& folder)
     Check(Ask(2, Titled("Before a long title that ends in an \xC3\xA9\xC3\xA9\xC3\xA9", "41"), &answer) == 1 && Backups(folder) == before + 1 &&
         NewestTitle() == "Before a long title that ends in an \xC3\xA9\xC3\xA9", "a backup has the mod's name, cut between characters");
     Sleep(1100);
-    Check(Ask(2 | HF_EDITOR_ONE_BACKUP, Titled("Often", "42"), &answer) == 1 && Backups(folder) == before + 2, "the first of many has a backup");
+    Check(Ask(2, Titled("Often", "43"), &answer) == 1 && Backups(folder) == before + 2, "the next one has its own");
     Sleep(1100);
-    Check(Ask(2 | HF_EDITOR_ONE_BACKUP, Titled("Often", "43"), &answer) == 1 && Saved("b") == 43 && Backups(folder) == before + 2, "the next ones do not");
-    Check(Ask(2, Titled("Often", "44"), &answer) == 1 && Backups(folder) == before + 3, "without the flag each has its own");
+    Check(Ask(2, Titled("Often", "44"), &answer) == 1 && Backups(folder) == before + 3, "under the same name too");
     Sleep(1100);
     Check(Ask(2, Titled("Same", "44"), &answer) == 1 && Ask(2, Titled("Same", "44"), &answer) == 1 && Backups(folder) == before + 4, "and nothing is kept twice");
 }
@@ -363,6 +326,12 @@ static void TestPruning(const std::wstring& folder)
     Check(there(L"Backup 2019-01-01 000000") && there(L"Backup 2019-01-01 000000 mine") && there(L"HellForge 2019-01-01 000000"),
         "one saved over, one renamed and an export are the player's: kept");
     Check(Backups(folder, L"Backup staged ") >= 1, "the staged ones are counted on their own");
+    put(L"Backup 2018-01-01 000000", "\"backup\":true,\"name\":\"Rare\",");
+    for (int i = 10; i < 25; i++) put(L"Backup 2021-01-01 0000" + std::to_wstring(i), "\"backup\":true,\"name\":\"Busy\",");
+    Sleep(1100);
+    Check(Ask(2, Preset("{\"key\":\"pw|gun|b\",\"value\":37}"), &answer) == 1 && there(L"Backup 2018-01-01 000000") && !there(L"Backup 2021-01-01 000010") &&
+        there(L"Backup 2021-01-01 000024"), "a name with many loses its oldest, not another's only one");
+    Check(Backups(folder, L"Backup 2") <= 12, "and ten or so are left again");
 }
 
 int main(int argc, char** argv)
@@ -417,10 +386,8 @@ int main(int argc, char** argv)
     Check(Ask(2, "{nonsense", &answer) == 2 && !answer.empty() && Saved("b") == 35, "a broken preset is refused, with why");
     Check(g_editor->ask(nullptr, 9, "", 0) == 0 && g_editor->ask(nullptr, 2, nullptr, 5) == 0, "a wrong ask is refused at once");
     TestWrongAsks();
-    TestTry(wide);
     TestReport();
     TestResets(wide);
-    TestStagedRead();
     TestChanges();
     TestThemeAndSound();
     Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer); /* something to back up */

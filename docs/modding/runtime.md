@@ -313,7 +313,7 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 
 | Call | What it does |
 |---|---|
-| `ask` | Reads the saved or the staged changes as a preset, merges a preset into the saved ones, or replaces them with one |
+| `ask` | Reads the saved changes as a preset, merges a preset into them, or replaces them with one |
 | `answer` | How a request stands, and its text: the preset, what was applied, or why not |
 | `bar` | Asks the player something over the open editor, with up to two buttons |
 | `changes` | A number that moves whenever the saved changes do, so you know when to read them again |
@@ -321,13 +321,12 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 | `sound` | Plays one of the editor's menu sounds |
 
 - Presets go through the editor's own IMPORT and APPLY, so values are checked and saved the same way.
-- Before it applies one, the editor keeps the saved and the staged changes as `Backup` presets, the newest
-  10 of each. `"backup_name"` in the preset names them. A mod that applies often adds `HF_EDITOR_ONE_BACKUP`, so its
-  backups do not push out the others.
+- Before it applies one, the editor keeps the saved and the staged changes as `Backup` presets, 10 of each at most.
+- `"backup_name"` in the preset names them. Past 10, the name with the most loses its oldest, so a mod that applies often
+  pushes out only its own.
 - A few changes have no key a preset can hold. `HF_EDITOR_READ` names them under `"left_out"`. A replace resets them and
   no backup has them, so tell the player first.
-- `HF_EDITOR_TRY` only says what a preset would do, and `HF_EDITOR_REPORT` answers in JSON, with the reason for each
-  key left out.
+- With `HF_EDITOR_REPORT` the answer is JSON, with the reason for each key left out.
 - A preset to merge can list keys under `"reset"`: their saved changes go back to default in the same apply.
 - It refuses while it is read-only, for a player joined to a host's stats.
 - Ask the player before you replace their changes.

@@ -601,29 +601,73 @@ static bool IsBackupName(const std::wstring& file, const std::wstring& what)
     return true;
 }
 
-/* Still as the editor wrote it: SAVE OVER makes it the player's own preset, without the mark. */
-static bool IsBackupFile(const std::wstring& path)
+/* Still as the editor wrote it: SAVE OVER makes it the player's own preset, without the mark. title: its name. */
+static bool IsBackupFile(const std::wstring& path, std::string* title = nullptr)
 {
     std::string text, error;
     hfjson::Value root;
-    return hfjson::ReadFile(path, &text) && hfjson::Parse(text, &root, &error) && root.GetBool("backup");
+    if (!hfjson::ReadFile(path, &text) || !hfjson::Parse(text, &root, &error) || !root.GetBool("backup")) return false;
+    if (title != nullptr) *title = root.GetString("name");
+    return true;
 }
 
-/* The oldest backups of a kind go, never the one just written (the clock may have been set back). */
-static void PruneBackups(const std::wstring& what, const std::wstring& written)
+static std::vector<std::wstring> BackupNames(const std::wstring& what)
 {
     std::vector<std::wstring> names;
     WIN32_FIND_DATAW found;
     HANDLE find = FindFirstFileW((PresetWriteFolder() + L"\\" + what + L" *.hd2rpreset.json").c_str(), &found);
-    if (find == INVALID_HANDLE_VALUE) return;
+    if (find == INVALID_HANDLE_VALUE) return names;
     do
-        if (!(found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && IsBackupName(found.cFileName, what) && found.cFileName != written)
+        if (!(found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && IsBackupName(found.cFileName, what))
             names.push_back(found.cFileName);
     while (FindNextFileW(find, &found));
     FindClose(find);
     std::sort(names.begin(), names.end());
-    for (size_t i = 0; i + BACKUPS_KEPT - 1 < names.size(); i++)
-        if (std::wstring path = PresetWriteFolder() + L"\\" + names[i]; IsBackupFile(path)) DeleteFileW(path.c_str());
+    return names;
+}
+
+/* The backups under one title: how many, and those that may go, oldest first. */
+struct Titled { size_t count = 0; std::vector<std::wstring> old; };
+
+/* The editor's own among these files, by title; one named by its date has none. written: the one that stays. */
+static std::map<std::string, Titled> ByTitle(const std::vector<std::wstring>& names, const std::wstring& written)
+{
+    std::map<std::string, Titled> titles;
+    for (const std::wstring& name : names)
+    {
+        std::string title;
+        if (!IsBackupFile(PresetWriteFolder() + L"\\" + name, &title)) continue;
+        if (hfjson::Wide(title) + L".hd2rpreset.json" == name) title.clear();
+        titles[title].count++;
+        if (name != written) titles[title].old.push_back(name);
+    }
+    return titles;
+}
+
+/* a loses one before b: it has more, or as many and an older one. */
+static bool GoesFirst(const Titled& a, const Titled& b)
+{
+    if (a.old.empty() || b.old.empty()) return !a.old.empty();
+    return a.count != b.count ? a.count > b.count : a.old[0] < b.old[0];
+}
+
+/* Past BACKUPS_KEPT the title with the most loses its oldest, so a mod that applies often pushes out only its own.
+ * Never the one just written (the clock may have been set back). */
+static void PruneBackups(const std::wstring& what, const std::wstring& written)
+{
+    const std::vector<std::wstring> names = BackupNames(what);
+    if (names.size() <= BACKUPS_KEPT) return;
+    std::map<std::string, Titled> titles = ByTitle(names, written);
+    size_t kept = 0;
+    for (auto& t : titles) kept += t.second.count;
+    for (; kept > BACKUPS_KEPT; kept--)
+    {
+        Titled& most = std::min_element(titles.begin(), titles.end(), [](const auto& a, const auto& b) { return GoesFirst(a.second, b.second); })->second;
+        if (most.old.empty()) return;
+        DeleteFileW((PresetWriteFolder() + L"\\" + most.old[0]).c_str());
+        most.old.erase(most.old.begin());
+        most.count--;
+    }
 }
 
 /* At most 40 bytes, cut between characters. */
@@ -636,36 +680,30 @@ static std::string Title(const std::string& text)
 }
 
 /* The last backup of each kind this game wrote. */
-struct Written { std::wstring path; std::string title, fields; };
+struct Written { std::wstring path; std::string fields; };
 static Written g_lastBackup[2];
 
-/* One backup is enough: it holds the same, or the mod asked for one before all it does under this title. */
-static bool HaveBackup(const Written& last, const std::string& title, const std::string& fields, bool one)
-{
-    bool enough = fields == last.fields || (one && !title.empty() && title == last.title);
-    return enough && !last.path.empty() && IsBackupFile(last.path);
-}
-
-static bool Backup(const char* what, bool staged, const std::string& title, bool one)
+static bool Backup(const char* what, bool staged, const std::string& title)
 {
     if (PresetRows(staged).empty()) return true;
     std::string name = Stamped(what);
     int written = 0;
     std::string text = PresetText(title.empty() ? name : title, &written, PRESET_BACKUP | (staged ? PRESET_STAGED : 0));
     std::string fields = text.substr(text.find("\"fields\""));
-    if (HaveBackup(g_lastBackup[staged], title, fields, one)) return true;
+    const Written& last = g_lastBackup[staged];
+    if (fields == last.fields && !last.path.empty() && IsBackupFile(last.path)) return true; /* it holds the same */
     CreateDirectoryW(PresetWriteFolder().c_str(), nullptr);
     std::wstring file = hfjson::Wide(name) + L".hd2rpreset.json", path = PresetWriteFolder() + L"\\" + file;
     if (!hfjson::WriteAtomically(path, text)) return false;
-    g_lastBackup[staged] = {path, title, fields};
+    g_lastBackup[staged] = {path, fields};
     PruneBackups(hfjson::Wide(what), file);
     return true;
 }
 
-bool BackupPreset(const std::string& title, bool one)
+bool BackupPreset(const std::string& title)
 {
     std::string shown = Title(title);
-    if (!Backup("Backup", false, shown, one) || !Backup("Backup staged", true, shown, false)) return false;
+    if (!Backup("Backup", false, shown) || !Backup("Backup staged", true, shown)) return false;
     /* the player may be in PRESETS: the one they selected stays selected */
     std::wstring selected = g_preset >= 0 && g_preset < (int)g_presets.size() ? g_presets[g_preset].path : L"";
     ScanPresets();
