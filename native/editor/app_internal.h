@@ -328,8 +328,6 @@ StagedFields StageFields(const hfjson::Value& root, bool resets);
 std::string PresetText(const std::string& name, int* written, bool leftOut = false);
 /* What other mods asked of the editor, one thing a frame (app_link.cpp). */
 void LinkTick();
-/* Another mod's request over the window, with its buttons. */
-void DrawLinkBar();
 void DrawPresets(float y0, float h);
 
 /* ---- MODS and LOGS (app_mods_logs.cpp) ---- */

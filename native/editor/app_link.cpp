@@ -8,7 +8,6 @@
 namespace editorapp
 {
 constexpr int LINK_ASKED = 8; /* of each mod, so one that asks a lot takes no other mod's room */
-constexpr size_t LINK_BARS = 8;
 
 struct Asked { uint32_t ticket, what; int state; HfMod* from; std::string mod, text; };
 /* Asked from any thread, answered by Tick: only the queue is shared, so an asker never waits for a frame. */
@@ -64,100 +63,6 @@ static int LinkAnswer(uint32_t ticket, char* text, uint32_t capacity, uint32_t* 
     }
     ReleaseSRWLockExclusive(&g_linkLock);
     return state;
-}
-
-/* The mods' requests over the window, in the order they came up; only the first shows. */
-constexpr ULONGLONG BAR_STALE_MS = 1000, BAR_ARMED_MS = 600;
-struct Bar { HfMod* mod = nullptr; uint32_t id = 0, flags = 0, pressed = 0; std::string text, yes, no; ULONGLONG since = 0, at = 0; };
-static std::vector<Bar> g_bars;
-
-static bool BarStale(const Bar& bar) { return GetTickCount64() - bar.at > BAR_STALE_MS; }
-static std::string TextOf(const char* text) { return text != nullptr ? text : ""; }
-
-/* The mod's bar, put at the end when it is a new one; g_linkLock held. nullptr: too many. */
-static Bar* BarOf(HfMod* mod, uint32_t id)
-{
-    g_bars.erase(std::remove_if(g_bars.begin(), g_bars.end(), [&](const Bar& b) { return BarStale(b) || (b.mod == mod && b.id != id); }), g_bars.end());
-    for (Bar& b : g_bars) if (b.mod == mod) return &b;
-    if (g_bars.size() >= LINK_BARS) return nullptr;
-    g_bars.emplace_back();
-    g_bars.back().mod = mod;
-    g_bars.back().id = id;
-    return &g_bars.back();
-}
-
-static void TakeBarOff(HfMod* mod)
-{
-    g_bars.erase(std::remove_if(g_bars.begin(), g_bars.end(), [&](const Bar& b) { return b.mod == mod; }), g_bars.end());
-}
-
-static uint32_t LinkBar(HfMod* mod, const HfEditorBar* asked)
-{
-    uint32_t bits = g_windowShown ? HF_EDITOR_OPEN : 0u;
-    if (asked != nullptr && asked->size < sizeof *asked) return bits;
-    AcquireSRWLockExclusive(&g_linkLock);
-    if (asked == nullptr) TakeBarOff(mod);
-    else if (Bar* bar = BarOf(mod, asked->id))
-    {
-        bar->at = GetTickCount64();
-        bar->flags = asked->flags;
-        bar->text = TextOf(asked->text);
-        bar->yes = TextOf(asked->yes);
-        bar->no = TextOf(asked->no);
-        bits |= bar->pressed;
-        bar->pressed = 0;
-    }
-    ReleaseSRWLockExclusive(&g_linkLock);
-    return bits;
-}
-
-/* The bar to draw: one that takes another's place, or comes up as the window opens, starts its wait for a click anew. */
-static bool FirstBar(Bar* out)
-{
-    static ULONGLONG drawn;
-    static HfMod* mod;
-    static uint32_t id;
-    ULONGLONG now = GetTickCount64();
-    bool any = false;
-    AcquireSRWLockExclusive(&g_linkLock);
-    for (Bar& b : g_bars)
-    {
-        if (BarStale(b)) continue;
-        if (b.mod != mod || b.id != id || now - drawn > BAR_STALE_MS) b.since = now;
-        mod = b.mod; id = b.id; drawn = now;
-        *out = b;
-        any = true;
-        break;
-    }
-    ReleaseSRWLockExclusive(&g_linkLock);
-    return any;
-}
-
-static void PressBar(const Bar& pressed, uint32_t button)
-{
-    AcquireSRWLockExclusive(&g_linkLock);
-    for (Bar& b : g_bars) if (b.mod == pressed.mod && b.id == pressed.id) b.pressed = button;
-    ReleaseSRWLockExclusive(&g_linkLock);
-    if (button == HF_EDITOR_YES && (pressed.flags & HF_EDITOR_YES_CLOSES)) g_host.close();
-}
-
-void DrawLinkBar()
-{
-    Bar bar;
-    if (SyncShown() || !FirstBar(&bar)) return;
-    const float h = 46, button = 120;
-    float buttons = (bar.yes.empty() ? 0 : button + 10) + (bar.no.empty() ? 0 : button + 10);
-    float w = std::min(980.0f, g_cv.width - 40), x = floorf(g_cv.width / 2 - g_cv.ox - w / 2), y = 10 - g_cv.oy;
-    g_cv.Rect(x - 3, y - 3, w + 6, h + 6, SHADOW, 9);
-    g_cv.Rect(x, y, w, h, PANEL_ALT, 9);
-    g_cv.Frame(x, y, w, h, GOLD, 10);
-    g_cv.Hit(x, y, w, h, ui::Id("link.bar")); /* a click beside the buttons is not the page's under it */
-    g_cv.Text(bar.text, x + 18, y + h / 2, Raw(T(SZ_LABEL, TEXT, ui::BODY, ui::LEFT, w - 36 - buttons, 12)));
-    uint32_t pressed = 0;
-    if (!bar.yes.empty() && Button(bar.yes, {x + w - buttons, y + 7, button, h - 14}, PRIMARY, ui::Id("link.yes"), 10)) pressed = HF_EDITOR_YES;
-    if (!bar.no.empty() && Button(bar.no, {x + w - button - 10, y + 7, button, h - 14}, DANGER, ui::Id("link.no"), 10)) pressed = HF_EDITOR_NO;
-    /* not a click meant for what was there before it came up */
-    if (pressed != 0 && GetTickCount64() - bar.since >= BAR_ARMED_MS) PressBar(bar, pressed);
 }
 
 /* The keys with a reset staged, a slot list's once; one the preset set a slot of is not among them. */
@@ -249,7 +154,7 @@ void LinkTick()
 /* Each of the two only goes up, so their sum moves with either. */
 static uint32_t LinkChanges(void) { return localstats::Version() + g_choiceVersion.load(); }
 
-static const HfEditorApi g_editorApi = {sizeof(HfEditorApi), LinkAsk, LinkAnswer, LinkBar, LinkChanges};
+static const HfEditorApi g_editorApi = {sizeof(HfEditorApi), LinkAsk, LinkAnswer, LinkChanges};
 } // namespace editorapp
 
 extern "C" HF_MOD_EXPORT const HfEditorApi* hf_editor_api(void) { return &editorapp::g_editorApi; }

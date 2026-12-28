@@ -803,7 +803,6 @@ void Frame(ImDrawList* list, float width, float height, float dt)
     if (g_catalogOk || g_sync.on || g_lobbies.on) HandleKeys();
     else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) g_host.close();
     Draw();
-    DrawLinkBar();
     DrawNotice();
     if (g_cv.Clicked()) Sound(sounds::CLICK);
     g_cv.End();

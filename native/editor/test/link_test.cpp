@@ -11,7 +11,7 @@ static const HfEditorApi* const g_editor = hf_editor_api();
 
 using namespace editorapp;
 
-static int g_failures, g_saves, g_closes;
+static int g_failures, g_saves;
 static HfSession g_now;
 static std::map<uint32_t, double> g_game; /* what set_live put in the game, by offset; every base is 10 */
 static void Check(bool ok, const char* what) { printf("%s %s\n", ok ? "  ok  " : "  FAIL", what); if (!ok) g_failures++; }
@@ -64,29 +64,6 @@ static int Ask(uint32_t what, const std::string& text, std::string* answer)
 }
 
 static double Saved(const char* key) { double v; return localstats::Get("weapons", "Gun", key, &v) ? v : -1; }
-
-/* A frame of the open window on a 1920x1080 screen, the mouse at x, y (the bar is centred at the top). */
-static void OpenFrame(float x, float y, bool down)
-{
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1920, 1080);
-    io.DeltaTime = 0.016f;
-    io.AddMousePosEvent(x, y);
-    io.AddMouseButtonEvent(0, down);
-    ImGui::NewFrame();
-    Frame(ImGui::GetBackgroundDrawList(), 1920, 1080, 0.016f);
-    ImGui::EndFrame();
-}
-
-static void Click(float x, float y)
-{
-    OpenFrame(x, y, false);
-    OpenFrame(x, y, false);
-    OpenFrame(x, y, true);
-    OpenFrame(x, y, false);
-}
-
-static void Wait(HfMod* mod, const HfEditorBar& bar) { for (int i = 0; i < 7; i++) { Sleep(100); g_editor->bar(mod, &bar); OpenFrame(5, 5, false); } }
 
 static const char* const DONOR = "{\"key\":\"pw|gun|swap\",\"value\":{\"ref\":\"output\",\"id\":\"donor\"}}";
 static std::string Resets(const char* fields, const char* keys)
@@ -178,7 +155,7 @@ static void TestOlderEditor()
 {
     HfEditorApi older = *g_editor;
     older.size = offsetof(HfEditorApi, changes);
-    Check(HF_EDITOR_HAS(g_editor, changes) && HF_EDITOR_HAS(&older, bar) && !HF_EDITOR_HAS(&older, changes), "a mod sees what an older editor lacks");
+    Check(HF_EDITOR_HAS(g_editor, changes) && HF_EDITOR_HAS(&older, answer) && !HF_EDITOR_HAS(&older, changes), "a mod sees what an older editor lacks");
 }
 
 static void TestWrongAsks()
@@ -188,37 +165,6 @@ static void TestWrongAsks()
     for (uint32_t what : WRONG)
         refused = refused && g_editor->ask(nullptr, what, "{}", 2) == 0;
     Check(refused, "unknown bits, and a flag on a read, are refused at once");
-}
-
-/* A 980 wide bar from 470 to 1450, y 10 to 56: NO ends at 1440 and is 120 wide, YES is left of it. */
-static void TestBars()
-{
-    const float YES_X = 1250, NO_X = 1380, Y = 33;
-    HfMod* one = (HfMod*)&g_failures;
-    HfMod* two = (HfMod*)&g_saves;
-    HfEditorBar bar = {sizeof bar, 1, "A request", "YES", "NO", 0}, other = bar;
-    Check(g_editor->bar(one, &bar) == 0 && g_editor->bar(two, &other) == 0, "two mods ask, the window closed");
-    Opened();
-    Click(YES_X, Y);
-    Check(g_editor->bar(one, &bar) == HF_EDITOR_OPEN, "a click as it comes up is not an answer");
-    Wait(one, bar);
-    Click(YES_X, Y);
-    g_editor->bar(two, &other);
-    Check(g_editor->bar(one, &bar) == (HF_EDITOR_OPEN | HF_EDITOR_YES) && g_editor->bar(two, &other) == HF_EDITOR_OPEN, "YES is the first mod's, not the second's");
-    Check(g_editor->bar(one, &bar) == HF_EDITOR_OPEN, "and told once");
-    Click(NO_X, Y);
-    Check(g_editor->bar(one, &bar) == (HF_EDITOR_OPEN | HF_EDITOR_NO) && g_closes == 0, "NO, and the window stays open");
-    g_editor->bar(one, nullptr);
-    g_editor->bar(two, &other);
-    Wait(two, other);
-    other.flags = HF_EDITOR_YES_CLOSES;
-    g_editor->bar(two, &other);
-    Click(YES_X, Y);
-    Check(g_editor->bar(two, &other) == (HF_EDITOR_OPEN | HF_EDITOR_YES) && g_closes == 1, "the next mod's turn, its YES closes the window");
-    Sleep(1100);
-    Click(YES_X, Y);
-    Check(g_closes == 1, "a bar its mod stopped sending is gone");
-    Closed();
 }
 
 /* A mod that asks and never fetches fills its own room, not another's. */
@@ -270,7 +216,7 @@ int main(int argc, char** argv)
     CreateDirectoryW((wide + L"\\mods").c_str(), nullptr);
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
-    Init(Host{&api, nullptr, folder, folder + "\\mods", [] { g_closes++; }, [](int) { g_saves++; }, [](bool) {}});
+    Init(Host{&api, nullptr, folder, folder + "\\mods", [] {}, [](int) { g_saves++; }, [](bool) {}});
     AddModContent();
     ui::BuildFonts(1);
     unsigned char* pixels;
@@ -304,7 +250,6 @@ int main(int argc, char** argv)
     Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer);
     TestQueue();
     TestLeftOut();
-    TestBars();
     g_now.role = HF_SESSION_JOINER;
     g_now.version++;
     Sleep(300); /* the session is read every quarter of a second */

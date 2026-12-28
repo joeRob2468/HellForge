@@ -315,7 +315,6 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 |---|---|
 | `ask` | Reads the saved changes as a preset, merges a preset into them, or replaces them with one |
 | `answer` | How a request stands, and its text: the preset, what was applied, or why not |
-| `bar` | Asks the player something over the open editor, with up to two buttons |
 | `changes` | A number that moves whenever the saved changes do, so you know when to read them again |
 
 - Presets go through the editor's own IMPORT and APPLY, so values are checked and saved the same way.
@@ -326,7 +325,7 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 - A preset to merge can list keys under `"reset"`: their saved changes go back to default in the same apply.
 - It refuses while it is read-only, for a player joined to a host's stats.
 - Ask the player before you replace their changes.
-- An older editor lacks the newer functions: check `HF_EDITOR_HAS(api, changes)` before you call one.
+- Functions may be added later. Check `HF_EDITOR_HAS` before you call one that is newer than `changes`.
 
 Read the changes again whenever they move, from a function called every frame:
 
@@ -340,7 +339,7 @@ void Poll(HfMod* mod)
 {
     static uint32_t seen, ticket;
     const HfEditorApi* api = HfEditorFind();
-    if (api == nullptr || !HF_EDITOR_HAS(api, changes)) return;
+    if (api == nullptr) return;
     if (ticket == 0)
     {
         uint32_t now = api->changes();
