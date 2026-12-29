@@ -31,6 +31,14 @@ static void DropOwnRound(const Row* row, double value)
         RefLabel(row, value) + " now", PENDING);
 }
 
+/* Whether the field has this value already, saved and in the game: the game may hold another one than the saved, when
+ * something else wrote over it, and then the value still has to be applied. */
+static bool Holds(const Row* row, const RowView& applied, double value)
+{
+    double saved;
+    return applied.has && Same(row, value, applied.value) && (!Saved(row, &saved) || Same(row, value, saved));
+}
+
 void Stage(const Row* row, double value)
 {
     if (RefuseLocked()) return;
@@ -42,7 +50,7 @@ void Stage(const Row* row, double value)
     }
     for (const Row* s : g_catalog.Siblings(row)) if (s != row) g_pending.erase(s);
     RowView applied = ViewOf(row, false);
-    if (applied.has && Same(row, value, applied.value)) g_pending.erase(row);
+    if (Holds(row, applied, value)) g_pending.erase(row);
     else g_pending[row] = {value, false};
     g_markVersion++;
     if (row->pick == "projectile" && applied.hasBase && !Same(row, value, applied.base)) DropOwnRound(row, value);

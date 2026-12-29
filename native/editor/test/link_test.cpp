@@ -218,6 +218,19 @@ static void TestOwnKeys()
     Clean();
 }
 
+/* The game went back to its own value by itself, with another one saved. */
+static void TestGameDiffers()
+{
+    Clean();
+    std::string answer;
+    Ask(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":20}"), &answer);
+    g_game.erase(0);
+    Sleep(450); /* a value read from the game is kept for 400 ms */
+    Report r = AskReport(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|a\",\"value\":10}"));
+    Check(r.applied == 1 && Saved("a") == -1, "the game's own value replaces the saved one, though the game shows it already");
+    Clean();
+}
+
 /* One value on several pages goes by one name, whichever page it was changed on. */
 static void TestOneName()
 {
@@ -314,6 +327,7 @@ int main(int argc, char** argv)
     TestQueue();
     TestOwnKeys();
     TestOneName();
+    TestGameDiffers();
     TestLeftOut();
     g_now.role = HF_SESSION_JOINER;
     g_now.version++;
