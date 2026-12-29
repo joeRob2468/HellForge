@@ -181,21 +181,22 @@ static std::string OwnPresetKey(const Row* row) { return OWN_KEY + row->category
 /* The name of this one row; another page's row on the same bytes may have another. */
 static std::string RowName(const Row* row) { return !row->hd2r.empty() ? row->hd2r[0] : OwnPresetKey(row); }
 
-/* The row whose name a field goes by, whichever page it was changed on: two players' presets have to agree on it. An HD2R
- * Editor key goes before HellForge's own, then the first in the alphabet. */
+/* An enemy's key goes after the others, since some are HellForge's alone, and an own key last. */
+static std::pair<int, std::string> NameOrder(const Row* row)
+{
+    std::string name = RowName(row);
+    int rank = row->hd2r.empty() ? 2 : name.compare(0, 3, "en|") == 0 ? 1 : 0;
+    return {rank, std::move(name)};
+}
+
+/* The row whose name a field goes by, whichever page it was changed on: two players' presets have to agree on it. */
 static const Row* NamingRow(const Row* row)
 {
     if (row->link.empty()) return row;
     const Row* best = row;
-    std::string name = RowName(row);
+    auto first = NameOrder(row);
     for (const Row* s : g_catalog.Siblings(row))
-    {
-        if (s->hd2r.empty() && !best->hd2r.empty()) continue;
-        std::string other = RowName(s);
-        if (s->hd2r.empty() == best->hd2r.empty() && other >= name) continue;
-        best = s;
-        name = std::move(other);
-    }
+        if (auto order = NameOrder(s); order < first) { best = s; first = std::move(order); }
     return best;
 }
 

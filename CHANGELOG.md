@@ -14,6 +14,7 @@ On `dev`, since 0.5.0-beta.
   with a preset ([the editor's API](docs/modding/runtime.md#the-editors-api)).
 - The editor's presets keep the fields HD2R Editor has no key for, such as some weapons' projectiles and the enemy
   families. HD2R Editor skips them.
+- A value that is on several pages of the editor has one name in a preset, and IMPORT takes it when any of them allows it.
 
 ## 0.5.0-beta (2026-11-18)
 

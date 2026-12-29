@@ -57,6 +57,12 @@ static std::string Page(std::string row, const char* most = "1000")
     return row.replace(row.find("\"max\":1000"), 10, std::string("\"max\":") + most);
 }
 
+static std::string EnemyPage()
+{
+    std::string row = Page(RowText("page0", 44));
+    return row.replace(row.find("pw|gun|page0"), 12, "en|bug|page0");
+}
+
 static std::string Preset(const char* fields) { return std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,\"name\":\"t\",\"fields\":[") + fields + "]}"; }
 
 static int Ask(uint32_t what, const std::string& text, std::string* answer)
@@ -217,11 +223,11 @@ static void TestOneName()
 {
     Clean();
     std::string answer, first;
-    for (const char* page : {"page2", "page1", "page3"})
+    for (const char* page : {"page2", "page1", "page3", "page0"})
     {
         Stage(g_catalog.Entry("weapons", "Gun", page), 7);
         Apply();
-        Check(Ask(HF_EDITOR_READ, "", &answer) == 1 && answer.find("\"pw|gun|page1\"") != std::string::npos && answer.find("page2\",") == std::string::npos &&
+        Check(Ask(HF_EDITOR_READ, "", &answer) == 1 && answer.find("\"pw|gun|page1\"") != std::string::npos && answer.find("page2\",") == std::string::npos && answer.find("\"en|") == std::string::npos &&
             answer.find("\"hf|") == std::string::npos && answer.find("\"left_out\": []") != std::string::npos, "a field's name is the same from each page");
         Clean();
     }
@@ -261,8 +267,8 @@ int main(int argc, char** argv)
         RowText("e", 16, ",\"pw|gun|e2\"]") + "," + RowText("swap", 20, "],\"pick\":\"projectile\",\"hd2rKind\":\"projectile\"") + "," +
         RowText("own", 24, "],\"fires\":\"swap\"") + "," +
         Keyless("nokey", 32) + "," + Keyless("zswap", 36, "],\"pick\":\"projectile\"") + "," + Keyless("around", 40, "],\"fires\":\"zswap\"") + "," +
-        /* one value on three pages, the last without a key of HD2R Editor's and with a wider range */
-        Page(RowText("page2", 44)) + "," + Page(RowText("page1", 44)) + "," + Page(Keyless("page3", 44), "9000") + "," +
+        /* one value on four pages: one without a key of HD2R Editor's and with a wider range, one an enemy's */
+        Page(RowText("page2", 44)) + "," + Page(RowText("page1", 44)) + "," + Page(Keyless("page3", 44), "9000") + "," + EnemyPage() + "," +
         RowText("perk", 28, "],\"choice\":\"armor\",\"hd2rKind\":\"passive\",\"options\":[{\"value\":-1,\"label\":\"Kit\"},{\"value\":5,\"label\":\"Five\"}]") +
         "]}]}]}]}");
     HfApi api{};
