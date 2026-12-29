@@ -49,6 +49,14 @@ static std::string Keyless(const char* key, int offset, const char* more = "]")
     return row.erase(row.find(list), list.size());
 }
 
+/* A row on the same bytes as the other ones made here. */
+static std::string Page(std::string row, const char* most = "1000")
+{
+    size_t at = row.find("\"link\":\"") + 8;
+    row.replace(at, row.find('"', at) - at, "same");
+    return row.replace(row.find("\"max\":1000"), 10, std::string("\"max\":") + most);
+}
+
 static std::string Preset(const char* fields) { return std::string("{\"format\":\"hd2r-editor-preset\",\"version\":1,\"name\":\"t\",\"fields\":[") + fields + "]}"; }
 
 static int Ask(uint32_t what, const std::string& text, std::string* answer)
@@ -204,6 +212,30 @@ static void TestOwnKeys()
     Clean();
 }
 
+/* One value on several pages goes by one name, whichever page it was changed on. */
+static void TestOneName()
+{
+    Clean();
+    std::string answer, first;
+    for (const char* page : {"page2", "page1", "page3"})
+    {
+        Stage(g_catalog.Entry("weapons", "Gun", page), 7);
+        Apply();
+        Check(Ask(HF_EDITOR_READ, "", &answer) == 1 && answer.find("\"pw|gun|page1\"") != std::string::npos && answer.find("page2\",") == std::string::npos &&
+            answer.find("\"hf|") == std::string::npos && answer.find("\"left_out\": []") != std::string::npos, "a field's name is the same from each page");
+        Clean();
+    }
+    Report r = AskReport(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|page1\",\"value\":5000}"));
+    Check(r.applied == 1 && r.left == 0 && g_game[44] == 5000, "a value one of its pages allows is taken");
+    r = AskReport(HF_EDITOR_MERGE, Resets("", "\"pw|gun|page2\""));
+    Check(r.reset == 1 && g_game.count(44) == 0, "a reset takes any of its names");
+    r = AskReport(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|page2\",\"value\":8}"));
+    Check(r.applied == 1 && g_game[44] == 8, "and so does a field");
+    r = AskReport(HF_EDITOR_MERGE, Preset("{\"key\":\"pw|gun|page1\",\"value\":-5}"));
+    Check(r.applied == 0 && r.left == 1 && g_game[44] == 8, "one that no page allows is refused");
+    Clean();
+}
+
 /* A saved value HD2R Editor has no name for: the read names it, and a file does not hold it. */
 static void TestLeftOut()
 {
@@ -229,6 +261,8 @@ int main(int argc, char** argv)
         RowText("e", 16, ",\"pw|gun|e2\"]") + "," + RowText("swap", 20, "],\"pick\":\"projectile\",\"hd2rKind\":\"projectile\"") + "," +
         RowText("own", 24, "],\"fires\":\"swap\"") + "," +
         Keyless("nokey", 32) + "," + Keyless("zswap", 36, "],\"pick\":\"projectile\"") + "," + Keyless("around", 40, "],\"fires\":\"zswap\"") + "," +
+        /* one value on three pages, the last without a key of HD2R Editor's and with a wider range */
+        Page(RowText("page2", 44)) + "," + Page(RowText("page1", 44)) + "," + Page(Keyless("page3", 44), "9000") + "," +
         RowText("perk", 28, "],\"choice\":\"armor\",\"hd2rKind\":\"passive\",\"options\":[{\"value\":-1,\"label\":\"Kit\"},{\"value\":5,\"label\":\"Five\"}]") +
         "]}]}]}]}");
     HfApi api{};
@@ -273,6 +307,7 @@ int main(int argc, char** argv)
     Ask(3, Preset("{\"key\":\"pw|gun|b\",\"value\":35},{\"key\":\"pw|gun|d\",\"value\":50}"), &answer);
     TestQueue();
     TestOwnKeys();
+    TestOneName();
     TestLeftOut();
     g_now.role = HF_SESSION_JOINER;
     g_now.version++;

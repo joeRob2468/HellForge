@@ -176,9 +176,40 @@ static bool PresetProjectile(const hfjson::Value& v, double* out, std::string* w
  * it, HellForge reads it back. */
 static const char OWN_KEY[] = "hf|";
 
-std::string PresetKey(const Row* row)
+static std::string OwnPresetKey(const Row* row) { return OWN_KEY + row->category + "|" + row->target + "|" + row->key; }
+
+/* The name of this one row; another page's row on the same bytes may have another. */
+static std::string RowName(const Row* row) { return !row->hd2r.empty() ? row->hd2r[0] : OwnPresetKey(row); }
+
+/* The row whose name a field goes by, whichever page it was changed on: two players' presets have to agree on it. An HD2R
+ * Editor key goes before HellForge's own, then the first in the alphabet. */
+static const Row* NamingRow(const Row* row)
 {
-    return !row->hd2r.empty() ? row->hd2r[0] : OWN_KEY + row->category + "|" + row->target + "|" + row->key;
+    if (row->link.empty()) return row;
+    const Row* best = row;
+    std::string name = RowName(row);
+    for (const Row* s : g_catalog.Siblings(row))
+    {
+        if (s->hd2r.empty() && !best->hd2r.empty()) continue;
+        std::string other = RowName(s);
+        if (s->hd2r.empty() == best->hd2r.empty() && other >= name) continue;
+        best = s;
+        name = std::move(other);
+    }
+    return best;
+}
+
+std::string PresetKey(const Row* row) { return RowName(NamingRow(row)); }
+
+/* Whether one of these keys is a name of the row's field. */
+static bool HasName(const std::set<std::string>& keys, const Row* row)
+{
+    auto named = [&](const Row* r) {
+        return keys.count(OwnPresetKey(r)) || std::any_of(r->hd2r.begin(), r->hd2r.end(), [&](const std::string& k) { return keys.count(k) != 0; });
+    };
+    if (named(row)) return true;
+    const std::vector<Row*>& same = g_catalog.Siblings(row);
+    return !row->link.empty() && std::any_of(same.begin(), same.end(), named);
 }
 
 /* An own key's value is a plain number, so one that names something has to name a thing this game has. */
@@ -241,18 +272,40 @@ struct ImportCount
     std::map<std::string, std::string> left; /* why; a slot list's key may be in applied too, for its other slots */
 };
 
+/* A row on the same bytes that takes the value this one refuses: the pages of a field may allow different ranges, and its
+ * name does not say on which the value was typed. */
+static const Row* OtherRowThatTakes(const Row* row, const hfjson::Value& stored, double* value)
+{
+    if (row->link.empty() || !row->hd2rAs.empty()) return nullptr;
+    for (const Row* s : g_catalog.Siblings(row))
+    {
+        std::string why;
+        if (s == row || !s->hd2rAs.empty() || s->hd2rKind != row->hd2rKind || s->pick != row->pick || s->choice != row->choice) continue;
+        if (row->hd2r.empty() && !s->hd2r.empty()) continue; /* it would pass over the check of an own key's value */
+        if (PresetValue(s, RowName(s), stored, value, &why)) return s;
+    }
+    return nullptr;
+}
+
+/* The row to stage a key's value on: its own, or another on the same bytes; null with *why when none takes it. */
+static const Row* RowThatTakes(const Row* row, const std::string& key, const hfjson::Value& stored, double* value, std::string* why)
+{
+    return PresetValue(row, key, stored, value, why) ? row : OtherRowThatTakes(row, stored, value);
+}
+
 /* The preset's value for one of its key's rows; counted: the key's value was counted already (a slot list stages several
  * rows: one value of the preset). */
-static void ImportRow(const Row* row, const std::string& key, const hfjson::Value& stored, int pass, ImportCount& count, bool& counted)
+static void ImportRow(const Row* named, const std::string& key, const hfjson::Value& stored, int pass, ImportCount& count, bool& counted)
 {
     double value;
     std::string why;
-    if (!PresetValue(row, key, stored, &value, &why))
+    const Row* row = RowThatTakes(named, key, stored, &value, &why);
+    if (row == nullptr)
     {
         if (!counted) count.refused++;
         counted = true;
         count.left.emplace(key, why);
-        if (count.firstWhy.empty()) count.firstWhy = row->object->name + SEP + row->label + ": " + why;
+        if (count.firstWhy.empty()) count.firstWhy = named->object->name + SEP + named->label + ": " + why;
         return;
     }
     if (std::string lock = pass == 1 ? LockOf(row) : ""; !lock.empty())
@@ -328,7 +381,7 @@ static std::string SkippedFamilies(const std::map<std::string, int>& skipped, in
 /* Every field staged; what came of it, in words. */
 static std::string StageAll(const std::map<std::string, const hfjson::Value*>& byKey, ImportCount& count)
 {
-    for (const Row& row : g_catalog.rows) if (row.hd2r.empty()) count.own.emplace(PresetKey(&row), &row);
+    for (const Row& row : g_catalog.rows) if (row.hd2r.empty()) count.own.emplace(OwnPresetKey(&row), &row);
     for (int pass = 0; pass < 2; pass++) /* the projectile swaps first: they decide which round's rows apply */
         for (auto& e : byKey) ImportKey(e.first, *e.second, pass, count);
     int skip;
@@ -380,7 +433,7 @@ static void StageResets(const std::set<std::string>& keys, const std::set<const 
     if (keys.empty()) return;
     for (const Row* row : SavedRows())
     {
-        if (!keys.count(PresetKey(row)) || set.count(row)) continue;
+        if (!HasName(keys, row) || set.count(row)) continue;
         const std::vector<Row*>& same = g_catalog.Siblings(row);
         if (std::none_of(same.begin(), same.end(), [&](const Row* s) { return set.count(s) != 0; })) StageReset(row);
     }
@@ -517,13 +570,15 @@ static void CollectFields(std::map<std::string, std::pair<const Row*, double>>& 
     {
         double v;
         if (!Saved(row, &v)) continue;
-        if (row->hd2r.empty()) { fields.emplace(PresetKey(row), std::make_pair(row, v)); continue; }
-        auto as = row->hd2rAs.find(row->hd2r[0]);
-        if (as == row->hd2rAs.end()) { fields.emplace(row->hd2r[0], std::make_pair(row, v)); continue; }
-        if (structured.count(row->hd2r[0])) continue;
-        hfjson::Value value = PresetEncodeStructured(row->hd2r[0], as->second, KeyValues(row->hd2r[0]));
-        if (!value.IsNull()) structured[row->hd2r[0]] = value;
-        fields.emplace(row->hd2r[0], std::make_pair(row, v));
+        const Row* name = NamingRow(row);
+        const std::string key = RowName(name);
+        auto as = name->hd2rAs.find(key);
+        if (as != name->hd2rAs.end() && !structured.count(key))
+        {
+            hfjson::Value value = PresetEncodeStructured(key, as->second, KeyValues(key));
+            if (!value.IsNull()) structured[key] = value;
+        }
+        fields.emplace(key, std::make_pair(row, v));
     }
 }
 
@@ -536,7 +591,7 @@ static hfjson::Value FieldList(const std::map<std::string, std::pair<const Row*,
     for (auto& f : fields)
     {
         auto s = structured.find(f.first);
-        hfjson::Value value = s != structured.end() ? s->second : PresetEncode(f.second.first, f.second.second);
+        hfjson::Value value = s != structured.end() ? s->second : PresetEncode(NamingRow(f.second.first), f.second.second);
         if (value.IsNull()) continue;
         hfjson::Value field;
         field.kind = hfjson::Value::Object;

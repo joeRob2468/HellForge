@@ -322,6 +322,7 @@ manages the player's changes asks the editor through `hellforge_editor.h`, whose
 - A few changes have a value no preset can hold. `HF_EDITOR_READ` names them under `"left_out"`. A replace resets them and
   you cannot put them back, so tell the player first.
 - With `HF_EDITOR_REPORT` the answer is JSON, with the reason for each key left out.
+- A field that is on several pages of the editor always has the same key, whichever page it was changed on.
 - A preset to merge can list keys under `"reset"`: their saved changes go back to default in the same apply.
 - It refuses while it is read-only, for a player joined to a host's stats.
 - Ask the player before you replace their changes.
